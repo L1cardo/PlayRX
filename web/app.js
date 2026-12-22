@@ -1,5 +1,6 @@
 // AnalogRX app: shell (race bar, navigation) and views. Talks to the engine over the JSON API.
 import {$, $$, esc, get, post, toast, ask, copy, fit, cssVar, every, video, multiSelect, events} from './arx.js';
+import {logFor, cmpVer} from './changelog.js';
 
 // ---------------------------------------------------------------- shared state
 const S = {state: null, race: null, channels: [], settings: {bands: ['R']}};
@@ -63,7 +64,6 @@ const statePill = s => {
 };
 // two-antenna video: what each antenna adds (the radio's last second)
 function abInfo(p) {
-  if (p.system === 'hdzero') return '<span class="faint" title="HDZero is decoded from one antenna (A) for now">One antenna</span>';
   const d = p.ab;
   if (!d || !d.on) return '<span class="faint">Off</span>';
   if (d.snr_a <= -99) return '<span class="faint">On</span>';
@@ -95,12 +95,116 @@ function channelOptions(mhz, name = '', hdz = false) {
 }
 const chosen = select => ({channel: select.value, mhz: Number(select.selectedOptions[0]?.dataset.mhz)});
 
+
+// Windows Update can put Realtek's own Wi-Fi driver on a receiver adapter (it outranks WinUSB): the adapter then
+// shows at USB 2, "too slow", and never opens. A banner says so on every page; the steps are on the Adapters page.
+// The steps are README.md's "Adapter stopped working after a Windows update": change both together. inf: this PC's
+// driver file when the app has found it, else the placeholder oemNN.inf.
+const DRV_SEE = "Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceID -match 'VID_0BDA&PID_B812|VID_2357&PID_0115' | Format-List DeviceName, DriverProviderName, DriverVersion, InfName";
+const DRV_FIND = "pnputil /enum-drivers | Select-String -Context 1,5 'netrtwlanu'";
+const drvUses = inf => `Get-CimInstance Win32_PnPSignedDriver | Where-Object InfName -eq '${inf}' | Format-List DeviceName, DeviceID`;
+const drvDelete = inf => `pnputil /delete-driver ${inf} /uninstall /force`;
+const driverFiles = () => [...new Set((S.state?.driver_problems || []).map(p => p.inf).filter(f => /^oem\d+\.inf$/i.test(f)))];
+const copyRow = c => `<div class="drv-cmd"><code class="mono">${esc(c)}</code><button class="btn btn-sm" data-copy="${esc(c)}">Copy</button></div>`;
+async function copyClick(e) {
+  const b = e.target.closest('[data-copy]');
+  if (!b) return;
+  try { await navigator.clipboard.writeText(b.dataset.copy); toast('Copied'); } catch { prompt('Copy this:', b.dataset.copy); }
+}
+function driverSteps() {
+  const app = esc(S.state?.product || 'Play League'), found = driverFiles(), infs = found.length ? found : ['oemNN.inf'];
+  const row = (k, good, bad) => `<tr><td>${k}</td><td class="mono">${good}</td><td class="mono">${bad}</td></tr>`;
+  return `
+    <p>Windows Update can quietly install Realtek's own Wi-Fi driver on the adapters, which Windows then prefers over WinUSB.
+      The adapter shows <b>USB 2 · too slow</b> or <b>Wrong driver</b>, gives no picture, and may seem to keep resetting.
+      Your PC's own Wi-Fi uses a different driver and is not affected by these steps.</p>
+    ${found.length ? `<p class="drv-found">On this PC the file to remove is <b class="mono">${found.map(esc).join(', ')}</b>. It is already filled in below.</p>` : ''}
+    <ol class="drv-steps">
+      <li><b>Check which driver each adapter has.</b> Plug the adapters in, open <b>Terminal</b> (right-click the Start button) and run:
+        ${copyRow(DRV_SEE)}
+        <table class="table drv-table"><thead><tr><th></th><th>Good (receiver)</th><th>Bad (Wi-Fi)</th></tr></thead><tbody>
+          ${row('DriverProviderName', 'libwdi', 'anything else, usually Realtek')}
+          ${row('DriverVersion', '6.1.7600.16385', 'any other, for example 1030.52.1216.2025')}
+        </tbody></table>
+        <p><span class="mono">InfName</span> is the driver's file. Every adapter good? Then the driver is not the problem: try another USB 3 port.</p>
+        <p>Without Terminal: in <b>Device Manager</b> a good adapter is under <b>Universal Serial Bus devices</b>, a bad one under
+        <b>Network adapters</b>, as <i>Realtek 8812BU Wireless LAN 802.11ac USB NIC</i> or <i>TP-Link Wireless MU-MIMO USB Adapter</i>.
+        Right-click it → Properties → <b>Driver</b> tab shows its provider and version.</p></li>
+      <li><b>Find the driver file.</b> In the same window:
+        ${copyRow(DRV_FIND)}
+        <pre class="drv-out mono">  <b>Published Name:     oemNN.inf</b>          ← the file to remove
+&gt; Original Name:      netrtwlanu.inf     ← Realtek's Wi-Fi driver
+  Provider Name:      Realtek ...
+  Driver Version:     (date) 1030.x</pre>
+        <p><b>NN is different on every PC</b>, and can change: use the number you see now, never one from someone else's PC, a
+        screenshot or last time. Nothing printed: Windows has no such file to remove, so go straight to step 5.</p>
+        <p class="drv-careful">Never delete a file whose Original Name is <span class="mono">rtl8812bu_winusb.inf</span> or
+        <span class="mono">802.11ac_nic.inf</span> (provider libwdi): those are the receiver drivers.</p></li>
+      <li><b>Make sure only the adapters use it</b> (a few laptops have a USB Realtek Wi-Fi chip inside)${found.length ? '' : ', with your own number in place of NN'}:
+        ${infs.map(f => copyRow(drvUses(f))).join('')}
+        <p>Every <span class="mono">DeviceID</span> listed should contain <span class="mono">VID_0BDA&amp;PID_B812</span> or
+        <span class="mono">VID_2357&amp;PID_0115</span>. Nothing listed is fine too. Anything else: stop, don't delete it.</p></li>
+      <li><b>Remove it.</b> Open <b>Terminal (Admin)</b> (right-click the Start button), paste this${found.length ? '' : ' with your own number'}, close ${app}, then press Enter:
+        ${infs.map(f => copyRow(drvDelete(f))).join('')}
+        <p>It should say the driver package was deleted. (The app has to be closed from here on: <b>Copy all steps</b> puts them on the
+        clipboard, to keep open in Notepad.)</p></li>
+      <li><b>Put the receiver driver back.</b> With ${app} closed and every adapter plugged in, run
+        <b>${app} - Set up adapters</b> from the Start menu. Then unplug the adapters, plug them back in and start ${app}.</li>
+      <li><b>Check again.</b> Run the command from step 1: every adapter should now say <span class="mono">libwdi</span> and
+        <span class="mono">6.1.7600.16385</span>.</li>
+    </ol>
+    <p><b>Stop it coming back</b> (Windows Pro): run <span class="mono">gpedit.msc</span> → Computer Configuration → Administrative Templates → Windows
+      Components → Windows Update → Manage updates offered from Windows Update → <b>Do not include drivers with Windows Updates</b> → Enabled.
+      This also stops other driver updates through Windows Update; it's your choice. Windows Home has no such setting:
+      repeat the steps if it happens again.</p>`;
+}
+// The steps as plain text: the app has to be closed partway through them.
+function driverStepsText() {
+  const d = document.createElement('div');
+  d.innerHTML = driverSteps();
+  for (const b of d.querySelectorAll('button')) b.remove();
+  const line = n => n.textContent.replace(/\s+/g, ' ').trim();
+  const out = [];
+  const walk = (n, no) => {
+    let buf = '';
+    const flush = () => { const t = buf.replace(/\s+/g, ' ').trim(); if (t) out.push(no + t); if (t) no = ''; buf = ''; };
+    for (const c of n.childNodes) {
+      if (c.nodeType !== 1) { buf += c.textContent; continue; }
+      if (c.matches('p')) { flush(); out.push(line(c)); }
+      else if (c.matches('.drv-cmd')) { flush(); out.push('    ' + c.textContent.trim()); }
+      else if (c.matches('pre')) { flush(); out.push(c.textContent.replace(/^/gm, '    ')); }
+      else if (c.matches('table')) { flush(); for (const r of c.querySelectorAll('tbody tr')) out.push(`    ${r.cells[0].textContent}: good = ${r.cells[1].textContent}; bad = ${r.cells[2].textContent}`); }
+      else if (c.matches('ol')) { flush(); [...c.children].forEach((li, i) => { out.push(''); walk(li, `${i + 1}. `); }); out.push(''); }
+      else buf += c.textContent;
+    }
+    flush();
+  };
+  walk(d, '');
+  return out.join('\r\n').trim() + '\r\n';
+}
+$('#drv-warn').addEventListener('click', e => { if (e.target.closest('a')) $('#drv-help')?.scrollIntoView({block: 'start'}); });  // (already on that page)
+function renderDriverWarn() {
+  const box = $('#drv-warn'), probs = S.state?.driver_problems || [];
+  const sig = JSON.stringify(probs);
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.classList.toggle('hidden', !probs.length);
+  if (!probs.length) { box.innerHTML = ''; return; }
+  const infs = driverFiles();
+  const who = probs.map(p => `<b>${esc(p.name || 'RTL8812BU')}</b>${p.port ? ` <span class="faint">(port ${esc(p.port)})</span>` : ''}`).join(', ');
+  box.innerHTML = `<div class="drv-row"><div><div class="drv-head">${probs.length > 1 ? `${probs.length} adapters are` : 'An adapter is'} on the Windows Wi-Fi driver, not the receiver driver</div>
+    <div>Windows Update has replaced the driver on ${who}, so it shows as USB 2 and can't be used.${infs.length ? ` The file to remove on this PC: <b class="mono">${infs.map(esc).join(', ')}</b>.` : ''}</div></div>
+    <a class="btn btn-primary" href="#/adapters/driver">Show the steps</a></div>`;
+}
+
+
 // ---------------------------------------------------------------- race bar + shell
 function renderBar() {
   const st = S.state;
   $('#sim-pill').classList.toggle('hidden', !st.sim);
   $('#foot').innerHTML = `${usedSlots().length} feed(s) · ${st.adapters.length} adapter(s)<br>` +
     `OBS: <span class="mono">localhost:${st.port}</span>` + (st.feed_error ? `<br><span style="color:var(--bad)">${esc(st.feed_error)}</span>` : '');
+  renderDriverWarn();
 }
 
 function immersive(on, slot) {
@@ -175,7 +279,7 @@ function route() {
   document.body.classList.toggle('node-mode', nodeMode);
   const name = name0 || (nodeMode ? 'node' : S.state?.edition === 'rx' ? 'live' : 'dash');  // Play League opens on the Dashboard; a feed node on its page
   const rxOff = false;  // the racing views are not in Play RX
-  const nodeOff = nodeMode && !['node', 'live', 'pilots', 'adapters', 'settings', 'log', 'timing'].includes(name);  // a feed node: no racing pages (Timing: view only)
+  const nodeOff = nodeMode && !['node', 'live', 'pilots', 'adapters', 'settings', 'log', 'news', 'timing'].includes(name);  // a feed node: no racing pages (Timing: view only)
   const view = nodeOff ? 'node' : views[name] && !rxOff ? name : 'live';
   $$('#nav .nav-item').forEach(a => a.classList.toggle('active', a.dataset.view === view));
   if (current?.unmount) current.unmount();
@@ -188,11 +292,17 @@ function route() {
 addEventListener('hashchange', route);
 
 // ---- Live: every pilot's video
+// Recording and a lost feed: after the wait set in Settings its clip is finished, and a new one starts when it is back.
+// Slots waiting like that (state.dvr.waiting), still in use; and the losses whose note was closed.
+const recWaiting = () => (S.state?.dvr?.on ? S.state.dvr.waiting || [] : []).filter(w => S.state.slots[w.slot - 1]?.used);
+const recSeen = new Set();
+
 views.live = (el, arg) => {
   let focus = Number(arg) || 0, fsFocus = false;  // fsFocus: a tile's full-screen button chose the feed shown alone
   el.innerHTML = `
     <div class="view-head"><h1>Live</h1><span class="sub" id="live-sub"></span><div class="spacer"></div>
       <span class="faint">Click a feed to show it alone · F11 full screen</span>
+      <button class="btn hidden" id="live-rec"><i class="rec-dot"></i><span></span></button>
       <button class="btn hidden" id="live-ll" title="Low latency: the feed you clicked (or the first) in its own window, each line drawn the moment it arrives instead of a whole picture at a time. F11 or double-click in that window for full screen: the lowest latency."><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" style="vertical-align:-3px;margin-right:4px"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg><span>Low latency</span></button>
       <button class="btn" id="live-hd" title="HD picture on every feed: a steady picture (still parts like OSD text and sky settle down) and less noise near the edge of range. Adds no delay. Highlighted when on. Costs about a fifth of a CPU core per feed. (Sharp OSD is in Settings → Picture.)">HD</button>
       <span class="faint hidden" id="live-llstat" title="In the app: from a line arriving over USB to the moment it is handed to the display (average · worst in the last second). Add the display's own scan-out: about half a refresh (8 ms at 60 Hz, 2 ms at 240 Hz)."></span>
@@ -221,6 +331,84 @@ views.live = (el, arg) => {
       toast(S.settings.hd ? 'HD on' : 'HD off');
       hdUpdate();
     } catch { toast('Could not change HD'); }
+  };
+  // Record: starts and stops the DVR for every feed; while it records, the time recorded so far
+  const recBtn = $('#live-rec', el);
+  let recAt = {s: 0, t: 0, go: false};  // the last count from the app, and when it came: the button counts on from there
+  const recTime = () => {
+    const s = Math.floor(recAt.s + (recAt.go ? (performance.now() - recAt.t) / 1000 : 0)), p = n => String(n).padStart(2, '0');
+    return s >= 3600 ? `${Math.floor(s / 3600)}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}` : `${Math.floor(s / 60)}:${p(s % 60)}`;
+  };
+  function recShow() {
+    const d = S.state?.dvr;
+    if (!d) return;
+    recBtn.classList.toggle('hidden', !!(S.settings.node_mode || S.settings.timing_only));  // no pictures here to record
+    recBtn.classList.toggle('rec-on', d.on && !d.error);
+    recBtn.classList.toggle('rec-bad', d.on && !!d.error);
+    recBtn.classList.toggle('rec-wait', d.on && !d.slots.length);
+    const txt = !d.on ? 'Record' : d.error ? "Can't record" : d.slots.length ? `REC ${recTime()}` : `${recWaiting().length ? 'Paused' : 'No video'} ${recTime()}`;
+    const span = recBtn.querySelector('span');
+    if (span.textContent !== txt) span.textContent = txt;
+    const title = !d.on ? 'Record every feed (folder and quality: Settings → Recording)'
+      : d.error ? `${d.error}. Click for the recording settings`
+      : `${d.slots.length ? `Recording ${d.slots.length} feed${d.slots.length === 1 ? '' : 's'}` : recWaiting().length ? 'Paused: no signal. The clips so far are saved, and recording starts again by itself when a feed is back. Going' : 'Nothing to record until a feed has a picture (Settings → Recording → Record no signal). Going'} to ${S.settings.dvr_dir_now}. Click to stop. Folder and quality: Settings → Recording`;
+    if (recBtn.title !== title) recBtn.title = title;
+  }
+  function recUpdate() {
+    const d = S.state?.dvr;
+    if (!d) return;
+    // the app's count is whole seconds and arrives late: only take it when ours has drifted, so the seconds run evenly
+    const mine = recAt.s + (recAt.go ? (performance.now() - recAt.t) / 1000 : 0), go = d.on && d.slots.length > 0;
+    if (go !== recAt.go || Math.abs(mine - d.run_s) > 1.5) recAt = {s: d.run_s, t: performance.now(), go};
+    recShow();
+    recNote();
+  }
+  // A feed lost for longer than the wait: say (in the top bar, clear of the video) that its clip is saved and that
+  // recording carries on by itself. Stays until it is closed or the feed is back.
+  const note = $('#rec-note');
+  let waited = null, noteSig = '';  // waited: the slots waiting last time
+  function recNote() {
+    const all = recWaiting(), list = all.filter(w => !recSeen.has(w.id)), d = S.state.dvr;
+    const name = n => S.state.slots[n - 1]?.name || `Feed ${n}`;
+    const back = (waited || []).filter(n => !all.some(w => w.slot === n) && d.slots.includes(n));
+    waited = all.map(w => w.slot);
+    if (back.length) toast(`${back.map(name).join(', ')} ${back.length > 1 ? 'are' : 'is'} back: recording a new clip`);
+    const others = d.slots.some(n => !all.some(w => w.slot === n));  // (one just coming back is not another feed)
+    const sig = list.map(w => `${w.id}/${name(w.slot)}`).join() + (others ? '+' : '');
+    if (sig !== noteSig) {
+      noteSig = sig;
+      if (list.length) {
+        const many = list.length > 1, s = list[0].after;
+        $('b', note).innerHTML = `Recording paused<i class="who">: no signal from ${esc(list.map(w => name(w.slot)).join(', '))}</i>`;
+        $('.long', note).textContent = `${s && list.every(w => w.after === s) ? `No signal for ${s} seconds: ` : ''}${many ? 'clips' : 'clip'} saved. A new one starts by itself when ${many ? 'a feed' : 'the feed'} is back.${others ? ' Other feeds are still recording.' : ''}`.replace(/^c/, 'C');
+        $('.short', note).textContent = `${many ? 'Clips' : 'Clip'} saved. Resumes by itself.`;
+        note.title = `${$('b', note).textContent}. ${$('.long', note).textContent}`;
+        $('[data-n=stop]', note).textContent = others ? 'Save all recordings' : 'Save recording';
+        $('[data-n=stop]', note).title = 'Stops recording. Every clip is saved';
+      }
+    }
+    note.classList.toggle('hidden', !list.length);
+  }
+  note.onclick = e => {
+    const b = e.target.closest('[data-n]');
+    if (!b) return;
+    if (b.dataset.n === 'stop') return recBtn.onclick();
+    for (const w of recWaiting()) recSeen.add(w.id);
+    recNote();
+  };
+  recBtn.onclick = async () => {
+    const d = S.state?.dvr;
+    if (!d) return;
+    if (d.on && d.error) { location.hash = '#/settings/dvr'; return; }
+    if (d.on && S.race?.running && !await ask({title: 'Stop recording during a race?', text: 'The rest of this race will have no replay.', ok: 'Stop recording', danger: true})) return;
+    const len = recTime();
+    recBtn.disabled = true;
+    try {
+      S.settings = await post('/api/settings', {dvr_on: !d.on});
+      toast(d.on ? `Recording stopped and saved (${len})` + (isRx() ? '' : '. Races have no replay until you record again') : 'Recording every feed');
+      await pollState();
+    } catch { toast('Could not change recording'); }
+    recBtn.disabled = false;
   };
   function hdUpdate() { hdBtn.classList.toggle('btn-primary', !!S.settings.hd); }
   function llUpdate() {
@@ -305,6 +493,7 @@ views.live = (el, arg) => {
   function update() {
     const slots = usedSlots();
     fillAdd();
+    recUpdate();
     llUpdate();
     hdUpdate();
     $('#live-sub', el).textContent = slots.length ? `${slots.length} ${isRx() ? 'feed' : 'pilot'}${slots.length > 1 ? 's' : ''}` : '';
@@ -345,6 +534,8 @@ views.live = (el, arg) => {
       if (sel.dataset.sig !== selSig && document.activeElement !== sel) { sel.dataset.sig = selSig; sel.innerHTML = channelOptions(s.mhz, s.channel, s.system === 'hdzero'); }
       t.hidden = focus && focus !== s.slot && want.has(focus);
       t.classList.toggle('wide', !!s.wide);  // a 16:9 camera: a 16:9 tile
+      if (!t.querySelector('.tile-rec')) t.querySelector('.tile-cap').insertAdjacentHTML('beforeend', '<i class="rec-dot tile-rec" title="Being recorded"></i>');
+      t.querySelector('.tile-rec').classList.toggle('hidden', !S.state.dvr?.slots.includes(s.slot));
       t.querySelector('.tile-name').textContent = s.name;
       t.querySelector('.tile-ch').textContent = `${s.channel} ${Math.round(s.mhz)}`;
       const msg = {paused: 'PAUSED · LOW LATENCY', no_signal: 'NO SIGNAL', opening: 'OPENING ADAPTER', no_adapter: 'NO ADAPTER', error: 'ADAPTER ERROR', timing: 'TIMING ONLY', rotorhazard: 'ROTORHAZARD TIMING', usb_wait: 'NO USB PICTURE', usb_error: 'USB VIDEO ERROR'}[s.state] || '';
@@ -354,18 +545,21 @@ views.live = (el, arg) => {
       t.querySelector('.tile-msg').textContent = weak ? '' : msg;
       const r = raceOf(s.slot);
       const llPill = S.state?.lowlat?.slot === s.slot ? ' <span class="pill pill-accent plain" title="Also in the low latency window">LOW LATENCY</span>' : '';
-      const foot = s.state === 'locked' ? `<span class="pill pill-good">${s.fps} fps</span>${llPill}` : weak ? '<span class="pill pill-warn" title="The receiver is not locked onto this picture: move closer, or check the channel">Weak signal</span>' : '';
+      const still = weak && S.settings.show_static, foot = s.state === 'locked' ? `<span class="pill pill-good">${s.fps} fps</span>${llPill}` : still ? '<span class="pill pill-warn">No signal</span>' : weak ? '<span class="pill pill-warn" title="The receiver is not locked onto this picture: move closer, or check the channel">Weak signal</span>' : '';
+      const paused = recWaiting().some(w => w.slot === s.slot) ? '<span class="pill" title="No signal: the clip so far is saved. A new one starts by itself when the feed is back">Recording paused</span>' : '';
       const fe = t.querySelector('.tile-foot');
-      if (fe.innerHTML !== foot) fe.innerHTML = foot;
+      if (fe.dataset.h !== foot + paused) fe.dataset.h = foot + paused, fe.innerHTML = foot + paused;
     }
     if (!slots.length && !$('.empty', el)) tilesEl.insertAdjacentHTML('beforebegin',
-      `<div class="card empty"><b>Nothing to watch yet</b>Pick a channel from <b>+ Watch a channel</b> (top right) to see it straight away, or set up named ${isRx() ? 'feeds on the <a href="#/pilots">Feeds</a>' : 'pilots on the <a href="#/pilots">Slots</a>'} page.</div>`);
+      `<div class="card empty"><b>Nothing to watch yet</b>Pick a channel from <b>+ Watch a channel</b> (top right) to see it straight away, let the <a href="#/setup">guided setup</a> help, or set up named ${isRx() ? 'feeds on the <a href="#/pilots">Feeds</a>' : 'pilots on the <a href="#/pilots">Slots</a>'} page.</div>`);
     if (slots.length) $('.empty', el)?.remove();
     layout();
   }
   const off = onState(update);
   if (S.state) update();
-  return {unmount() { off(); removeEventListener('resize', layout); stream?.close(); }};
+  let alive = true;
+  every(250, recShow, () => alive);
+  return {unmount() { alive = false; off(); note.classList.add('hidden'); removeEventListener('resize', layout); stream?.close(); }};
 };
 
 // ---- virtual cameras (Windows): bit n of settings.vcam_mask lists slot n as "<product> Pilot n" in other programs
@@ -462,7 +656,7 @@ views.pilots = el => {
             ${fld('Video', `<select class="select" data-k="video">${videoOpts(p)}</select>`, 'Video from the adapter, or from a USB video receiver / capture card (set its channel on the receiver itself). With USB video the adapter only times laps (none needed with RotorHazard).')}
             ${fld('Adapter', `<select class="select" data-k="adapter">${adapterOpts(p)}</select>`, 'Which adapter this slot uses. Auto: whichever is free. Name adapters on Adapters &amp; scan.')}
             ${fld('Diversity', '<span class="sl-val" data-k="abinfo"></span>', 'Settings → Diversity: both antennas combined')}
-            ${fld('Picture', `<select class="select" data-k="shape"><option value="0" ${p.shape ? '' : 'selected'}>Auto</option><option value="1" ${p.shape === 1 ? 'selected' : ''}>4:3</option><option value="2" ${p.shape === 2 ? 'selected' : ''}>16:9</option></select>`, 'The camera&#39;s picture shape (analog). 16:9: a 16:9 camera squeezes its picture into the 4:3 frame; it is shown 16:9 with black bars above and below, in the same box. Auto: 16:9 when the camera sends the widescreen signal (PAL WSS / NTSC ID-1). Many FPV cameras don&#39;t: then pick 16:9.')}
+            ${fld('Picture', `<select class="select" data-k="shape"><option value="0" ${p.shape ? '' : 'selected'}>Auto</option><option value="1" ${p.shape === 1 ? 'selected' : ''}>4:3</option><option value="2" ${p.shape === 2 ? 'selected' : ''}>16:9</option></select>`, 'The camera&#39;s picture shape. 16:9: a 16:9 camera squeezes its picture into the 4:3 frame; it is shown 16:9 with black bars above and below, in the same box. Auto: 16:9 when the camera sends the widescreen signal (PAL WSS / NTSC ID-1; HDZero transmitters always say). Many analog FPV cameras don&#39;t: then pick 16:9.')}
             ${rx ? fld('Gain', `<div class="row tight" style="flex-wrap:nowrap"><input class="input num" data-k="gain" type="number" min="0" max="45" step="1" value="${p.gain_db < 0 ? 30 : p.gain_db}" style="width:64px"><span class="faint">dB</span><button class="btn btn-sm btn-ghost" data-act="autogain" title="Set from the strongest signal of the last 20 s">Auto</button></div>`) : ''}
           </div></section>
           ${rx ? '' : `<section class="sl-sec"><div class="rc-sec-h">Timing</div><div class="sl-grid one">
@@ -575,7 +769,8 @@ views.pilots = el => {
 function setHtml(box, html) { if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; } }
 
 // ---- Adapters & scan
-views.adapters = el => {
+views.adapters = (el, sub) => {
+  const driverHelp = S.state?.platform === 'windows';
   el.innerHTML = `
     <div class="view-head"><h1>Adapters &amp; scan</h1></div>
     <div class="grid-2"><div>
@@ -586,10 +781,20 @@ views.adapters = el => {
         <div class="card-b flush"><table class="table"><thead><tr><th>Channel</th><th class="r">MHz</th><th>Video</th><th class="r">SNR</th><th></th></tr></thead><tbody id="found"></tbody></table></div></div>
     </div><div class="card"><div class="card-h"><h3>Setting up an adapter</h3></div><div class="card-b hint" style="line-height:1.7">
       <b style="color:var(--text)">RTL8812BU only</b> (e.g. TP-Link Archer T4U v3). Plug it into a <b style="color:var(--text)">USB 3</b> port, at most two per USB controller.<br><br>
-      Once per adapter, switch it to the <b style="color:var(--text)">WinUSB</b> driver with Zadig: Options → List All Devices, pick the adapter, WinUSB, Replace Driver. Then Rescan USB.<br><br>
+      Each adapter needs the <b style="color:var(--text)">WinUSB</b> driver. Plug the adapters in and run <b style="color:var(--text)">${esc(S.state?.product || 'Play League')} - Set up adapters</b> from the Start menu, then unplug them, plug them back in and Rescan USB. (By hand instead: Zadig → Options → List All Devices, pick the adapter, WinUSB, Replace Driver.)<br><br>
+      ${driverHelp ? `<b style="color:var(--text)">Stopped working after a Windows update?</b> If an adapter shows <b style="color:var(--text)">Wrong driver</b> or <b style="color:var(--text)">USB 2 · too slow</b>, Windows Update may have given it Realtek's Wi-Fi driver. <a href="#/adapters/driver">How to check, and fix it</a><br><br>` : ''}
       Antenna 1 (path A) feeds the picture; with Diversity on (Settings → Receivers) antenna 2 (path B) joins it.<br><br>
       <b style="color:var(--text)">Names</b> (e.g. "Desk left") make the adapter picker on the Feeds page easy to read. Windows tells adapters apart only by
-      the USB port they are plugged into, so a name belongs to the port: keep each adapter in the same port.</div></div></div>`;
+      the USB port they are plugged into, so a name belongs to the port: keep each adapter in the same port.</div></div></div>
+    ${driverHelp ? `<div class="card" id="drv-help"><div class="card-h"><h3>Adapter stopped working after a Windows update</h3><div class="spacer"></div>
+      <button class="btn btn-sm" id="drv-copy" title="To paste into Notepad: the app has to be closed partway through">Copy all steps</button></div><div class="card-b drv-help" id="drv-body"></div></div>` : ''}`;
+  if (driverHelp) {
+    $('#drv-help', el).addEventListener('click', copyClick);
+    $('#drv-copy', el).onclick = async () => {
+      const t = driverStepsText();
+      try { await navigator.clipboard.writeText(t); toast('Steps copied: paste them into Notepad'); } catch { prompt('Copy this:', t); }
+    };
+  }
   $('#rescan', el).onclick = () => post('/api/adapters/rescan').then(pollState);
   // naming an adapter (a USB port: the name stays with the port, whichever adapter is plugged into it)
   $('#ad', el).addEventListener('change', async e => {
@@ -610,12 +815,15 @@ views.adapters = el => {
   });
   function update() {
     const st = S.state;
+    const drv = $('#drv-body', el), drvSig = driverFiles().join();
+    if (drv && drv.dataset.sig !== drvSig) drv.dataset.sig = drvSig, drv.innerHTML = driverSteps();
     const adSig = JSON.stringify(st.adapters) + st.usb_busy;
     if ($('#ad', el).dataset.sig !== adSig && !editing($('#ad', el))) {
     $('#ad', el).dataset.sig = adSig;
     $('#ad', el).innerHTML = st.adapters.length ? st.adapters.map(a => `<tr><td class="mono">${esc(a.id)}</td>
       <td><input class="input inline" data-name="${esc(a.id)}" value="${esc(a.label || '')}" placeholder="e.g. Desk left" maxlength="40" style="min-width:120px"></td><td>${esc(a.name)}</td>
-      <td>${a.usb3 ? '<span class="pill pill-good">USB 3</span>' : '<span class="pill pill-bad">USB 2 · too slow</span>'}</td>
+      <td>${a.driver ? `<span class="pill pill-bad" title="Windows Update put its Wi-Fi driver (${esc(a.driver)}) on this adapter: the steps to fix it are further down this page">Wrong driver</span>`
+        : a.usb3 ? '<span class="pill pill-good">USB 3</span>' : '<span class="pill pill-bad">USB 2 · too slow</span>'}</td>
       <td>${a.user === 'free' ? '<span class="faint">free</span>' : esc(a.user)}</td></tr>`).join('')
       : `<tr><td colspan="5"><div class="empty"><b>${st.usb_busy ? 'Looking for adapters…' : 'No adapter found'}</b>${st.usb_busy ? '' : 'Check the WinUSB driver and the USB 3 port, then Rescan.'}</div></td></tr>`;
     }
@@ -632,6 +840,7 @@ views.adapters = el => {
   }
   const off = onState(update);
   if (S.state) update();
+  if (sub === 'driver') $('#drv-help', el)?.scrollIntoView({block: 'start'});
   return {unmount: off};
 };
 
@@ -709,6 +918,7 @@ const SETTINGS_SECTIONS = [
   ['receivers', 'Receivers', 'Bands, sample rate, Diversity, tuning', ''],
   ['picture', 'Picture', 'Smooth lines, OSD edges, sparkle repair, comb filter', ''],
   ['obs', 'Video out', 'FPV Trackside, cameras', ''],
+  ['dvr', 'Recording', 'The DVR: folder, quality, disk limit', ''],
   ['data', 'Network', 'Other devices', ''],
 ];
 views.settings = (el, arg) => {
@@ -716,7 +926,8 @@ views.settings = (el, arg) => {
   let sec = sections.some(x => x[0] === arg) ? arg : (() => { try { return localStorage.getItem('settings.sec'); } catch { return null; } })();
   if (!sections.some(x => x[0] === sec)) sec = sections[0][0];
   el.innerHTML = `
-    <div class="view-head"><h1>Settings</h1><span class="sub">Saved on this PC and applied straight away unless noted.</span></div>
+    <div class="view-head"><h1>Settings</h1><span class="sub">Saved on this PC and applied straight away unless noted.</span><div class="spacer"></div>
+      <a class="btn" href="#/setup" title="The first-time steps again: adapter, first picture, picture settings and what you use it for">Guided setup</a></div>
     <div class="set-layout"><nav class="set-nav" id="set-nav">${sections.map(([k, t, d, c]) => `<a href="#/settings/${k}" data-sec="${k}" class="${c}">
         <b>${t}</b><span>${d}</span></a>`).join('')}</nav>
     <div class="set-body">
@@ -763,18 +974,33 @@ views.settings = (el, arg) => {
         <div class="row" style="gap:6px"><button class="btn btn-sm" id="usbcheck-go">Run check</button>
         <button class="btn btn-sm" id="usbcheck-copy" hidden>Copy report</button></div></div>
     </div></div>
-    <div class="card" data-sec="picture"><div class="card-h"><h3>Picture</h3><div class="spacer"></div><span class="faint">every receiver, straight away; none adds delay</span></div><div class="card-b" style="padding-top:0;padding-bottom:0">
+    <div class="card" data-sec="picture"><div class="card-h"><h3>Picture</h3><div class="spacer"></div><span class="faint">every receiver, straight away; no added frames of delay</span></div><div class="card-b" style="padding-top:0;padding-bottom:0">
       <div class="setting"><div><div class="setting-t">Sharp OSD</div>
         <div class="setting-d">Crisper OSD text. Where the picture is holding still (the OSD, mostly), the lines between each half-picture's
         lines are the real lines from the other half instead of being filled in, so letters and numbers keep their full height detail;
         anything moving is filled in as before. Coloured fringes around the letters are taken out too. Uses only pictures
         already shown: no delay. Applies straight away.</div></div>
         <input type="checkbox" class="switch" data-s="sharp_osd"></div>
+      <div class="setting"><div><div class="setting-t">Sharper feeds <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">Less compression between the receiver and the app window and OBS on this computer: cleaner colour edges and
+        fewer blocky artefacts. Costs about a millisecond and a little more processor time. Phones and other computers on the
+        network keep the smaller pictures. Turn it off on a slow PC. Applies straight away.</div></div>
+        <input type="checkbox" class="switch" data-s="sharp_feeds"></div>
+      <div class="setting"><div><div class="setting-t">HDZero clean-up <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">HDZero sends no error correction, so weak signal shows as flashing squares of noise. On: a square that
+        arrived damaged keeps what was there a moment before (or is filled in from around it) instead of flashing.
+        Uses only pictures already shown: no delay. Off: every square exactly as it was received. Applies straight away.</div></div>
+        <input type="checkbox" class="switch" data-s="hdz_clean"></div>
       <div class="setting"><div><div class="setting-t">Smooth lines</div>
         <div class="setting-d">Analog video sends every other line of the picture at a time. Off: each of those lines is shown
         twice (stair-stepped edges, and a slight up-and-down shimmer). On: each line goes in its own place and the ones
         between are filled in along the edges. Smoother diagonals, a steady picture, no delay. Applies straight away.</div></div>
         <input type="checkbox" class="switch" data-s="smooth_lines"></div>
+      <div class="setting"><div><div class="setting-t">Static instead of No Signal</div>
+        <div class="setting-d">With no signal, an analog feed shows the receiver's own static, like goggles do, so a weak picture can be seen
+        coming and going. Everywhere the feed is shown: Live, OBS, the low latency window. Off: a black picture with NO SIGNAL.
+        HDZero is digital and has no static: it keeps NO SIGNAL. Applies straight away.</div></div>
+        <input type="checkbox" class="switch" data-s="show_static"></div>
       <div class="setting"><div><div class="setting-t">Clean OSD edges</div>
         <div class="setting-d">An adaptive comb filter (NTSC, with the comb filter on): sharp black / white edges, like OSD text,
         no longer show rainbow fringes or a faint halo. Where the line above is clearly different the picture falls back to
@@ -823,6 +1049,36 @@ views.settings = (el, arg) => {
         Only the ones switched on are listed. A camera with no pilot (or no video) shows a “no video” card.</div>
         <div class="setting-d" id="cam-err"></div></div></div>
       <div class="setting" style="display:block"><div class="row" id="cam-list" style="gap:8px 18px"></div></div>
+    </div></div>
+    <div class="card" data-sec="dvr"><div class="card-h"><h3>Recording (DVR)</h3><div class="spacer"></div><span class="pill" id="dvr-pill"></span></div>
+      <div class="card-b" style="padding-top:0;padding-bottom:0">
+      <div class="setting"><div><div class="setting-t">Record every ${isRx() ? 'feed' : 'pilot'}</div>
+        <div class="setting-d">${isRx() ? 'While this is on, every feed is recorded' : "Every slot's video is recorded all the time"} as H.264 MP4 (plays in any video player), in 5-minute files, one
+        folder per day. ${isRx() ? 'It is off each time Play RX starts.' : "The Replay page plays it back against each race's laps."} Live video never waits on it. The
+        <b>Record</b> button on the Live page is this same switch.</div>
+        <div class="setting-d" id="dvr-now"></div></div>
+        <input type="checkbox" class="switch" data-s="dvr_on"></div>
+      <div class="setting"><div><div class="setting-t">When a feed is lost</div>
+        <div class="setting-d">How long a recording waits for a feed that loses its signal. It keeps recording meanwhile (analog static, or black)
+        and carries on in the same clip if the feed is back in time. After that the clip is saved and recording pauses; a new clip starts by
+        itself when the feed is back. Not used while Record no signal is on: that never pauses.</div></div>
+        <select class="select" style="width:260px;height:32px" data-s="dvr_hold_s">${[0, 5, 10, 15, 30, 60].map(s => `<option value="${s}">${s ? `Wait ${s} seconds` : 'Pause straight away (0 s)'}</option>`).join('')}</select></div>
+      <div class="setting"><div><div class="setting-t">Record no signal / static</div>
+        <div class="setting-d">Keep recording a feed while it has no signal: analog records the receiver's static, HDZero and USB video record black.
+        Off: a feed is only recorded while it has a picture. On, every feed fills the disk for as long as recording is on.</div></div>
+        <input type="checkbox" class="switch" data-s="dvr_nosignal"></div>
+      <div class="setting"><div><div class="setting-t">Save recordings to</div><div class="setting-d mono" id="dvr-dir" style="overflow-wrap:anywhere"></div></div>
+        <div class="row tight"><button class="btn btn-sm" id="dvr-pick">Change…</button><button class="btn btn-sm btn-ghost" id="dvr-open">Open folder</button>
+          <button class="btn btn-sm btn-ghost hidden" id="dvr-default">Use the default</button></div></div>
+      <div class="setting"><div><div class="setting-t">Quality</div>
+        <div class="setting-d">Higher keeps more detail in noisy or fast pictures, in bigger files. A change starts a new file; older recordings stay as they are.</div>
+        <div class="setting-d" id="dvr-rate"></div></div>
+        <div class="stack" style="gap:var(--s2)"><select class="select" style="width:100%;height:32px" data-s="dvr_quality" data-t="str"><option value="small">Small files · 2 Mbit/s</option><option value="standard">Standard · 4 Mbit/s</option>
+          <option value="high">High · 8 Mbit/s</option><option value="max">Best · 15 Mbit/s</option><option value="custom">Custom…</option></select>
+          <div class="sc-unit hidden" id="dvr-custom" title="For every feed, analog or HDZero: 1 to 50"><input class="input num" type="number" min="1" max="50" step="0.5" data-s="dvr_mbps"><span class="faint">Mbit/s</span></div></div></div>
+      <div class="setting"><div><div class="setting-t">Disk limit</div>
+        <div class="setting-d">When the recordings pass this, the oldest are deleted first.${isRx() ? ' To keep one for good, copy it to another folder.' : ' Recordings marked <b>Keep</b> on the Replay page are never deleted.'}</div><div class="setting-d" id="dvr-use"></div></div>
+        <div class="sc-unit"><input class="input num" type="number" min="1" max="100000" step="10" data-s="dvr_max_gb"><span class="faint">GB</span></div></div>
     </div></div>
     <div class="card" data-sec="data"><div class="card-h"><h3>Network</h3></div><div class="card-b" style="padding-top:0;padding-bottom:0">
       <div class="setting"><div><div class="setting-t">Allow other devices on the network</div>
@@ -920,7 +1176,35 @@ views.settings = (el, arg) => {
   camShow();
   $('[data-s=diversity]', el).addEventListener('change', e => toast(e.target.checked ? 'Diversity on: both antennas on every adapter' : 'Diversity off: antenna A only'));
   usbCheck(el);
+  // ---- Recording (DVR)
+  const dvrShow = async () => {
+    const d = await get('/api/dvr').catch(() => null);
+    if (!d || !alive) return;
+    $('#dvr-dir', el).textContent = S.settings.dvr_dir_now || d.dir;
+    $('#dvr-default', el).classList.toggle('hidden', !S.settings.dvr_dir);
+    const pill = $('#dvr-pill', el);
+    pill.className = 'pill ' + (d.error ? 'pill-bad' : d.recording.length ? 'pill-bad pill-live' : d.on ? 'pill-good' : '');
+    pill.textContent = d.error ? 'Problem' : d.recording.length ? `Recording ${d.recording.length}` : d.on ? 'On' : 'Off';
+    $('#dvr-now', el).innerHTML = d.error ? `<span style="color:var(--bad)">${esc(d.error)}</span>`
+      : d.recording.length ? `Recording ${isRx() ? 'feed' : 'slot'}${d.recording.length > 1 ? 's' : ''} ${d.recording.map(r => r.slot).join(', ')} now.` : d.on ? 'Nothing to record right now (no pictures).' : '';
+    const st = S.settings, preset = {small: 2, standard: 4, high: 8, max: 15}[st.dvr_quality], gbh = m => (m * 0.46).toFixed(1);  // GB an hour, as measured
+    $('#dvr-custom', el).classList.toggle('hidden', !!preset);
+    const hours = st.dvr_max_gb / ((preset || st.dvr_mbps) * 0.46);
+    $('#dvr-rate', el).textContent = (preset ? `About ${gbh(preset)} GB per ${isRx() ? 'feed' : 'pilot'} per hour (HDZero, with its bigger picture, about ${gbh(preset * 1.7)} GB)` : `About ${gbh(st.dvr_mbps)} GB per ${isRx() ? 'feed' : 'pilot'} per hour`)
+      + `. The disk limit holds about ${hours >= 10 ? Math.round(hours) : hours.toFixed(1)} hours of one ${isRx() ? 'feed' : 'pilot'}, ${hours / 4 >= 10 ? Math.round(hours / 4) : (hours / 4).toFixed(1)} of four.`;
+    $('#dvr-use', el).textContent = `Using ${d.used_gb.toFixed(1)} GB of ${d.max_gb} GB in ${d.segments} file${d.segments === 1 ? '' : 's'}${d.free_gb >= 0 ? ` · ${d.free_gb.toFixed(0)} GB free on the drive` : ''}.`;
+  };
   let alive = true;
+  every(3000, dvrShow, () => alive);
+  $('#dvr-pick', el).classList.toggle('hidden', S.state?.platform === 'linux');  // no folder window there
+  $('#dvr-pick', el).onclick = async () => {
+    toast('Choose the folder in the window that opens');
+    const r = await post('/api/dvr/pick').catch(() => null);
+    if (r?.dir) { S.settings = await post('/api/settings', {dvr_dir: r.dir}); toast('Recordings now go to ' + r.dir); dvrShow(); }
+  };
+  for (const c of $$('[data-s^="dvr_"]', el)) c.addEventListener('change', () => setTimeout(dvrShow, 300));  // the sizes and state follow at once
+  $('#dvr-open', el).onclick = () => post('/api/dvr/open');
+  $('#dvr-default', el).onclick = async () => { S.settings = await post('/api/settings', {dvr_dir: ''}); dvrShow(); };
   const show = () => {
     $('#addr', el).textContent = `http://${S.settings.lan_active ? '<this PC>' : 'localhost'}:${S.settings.port}/`;
     $('#lan-now', el).textContent = S.settings.lan_active ? 'Right now: on.' : 'Right now: this PC only.';
@@ -1073,6 +1357,296 @@ function perfCard(el) {
   return draw;
 }
 
+// ---------------------------------------------------------------- What's new: every version (web/changelog.js)
+const NEWS_KIND = {new: ['New', 'pill-good'], better: ['Better', 'pill-accent'], fixed: ['Fixed', 'pill-warn']};
+const newsApp = () => (isRx() ? 'rx' : 'league');
+const newsRows = list => list.map(e => `<section class="news-v"><div class="news-h"><b>${esc(e.v)}</b><span>${
+  new Date(e.d + 'T12:00').toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'})}</span></div>
+  <ul>${e.c.map(([k, t]) => `<li><span class="pill plain ${NEWS_KIND[k][1]}">${NEWS_KIND[k][0]}</span><span>${esc(t)}</span></li>`).join('')}</ul></section>`).join('');
+views.news = el => {
+  const all = logFor(newsApp()), ver = S.state?.version || '';
+  el.innerHTML = `<div class="view-head"><h1>What's new</h1><span class="muted">${ver ? 'You have ' + esc(ver) : ''}</span><div class="spacer"></div>
+    <input class="input news-find" id="news-find" type="search" placeholder="Find a change" aria-label="Find a change"></div>
+    <div class="card"><div class="card-b news" id="news-list"></div></div>`;
+  const show = () => {
+    const w = $('#news-find', el).value.trim().toLowerCase();
+    const list = !w ? all : all.map(e => (e.v.startsWith(w) ? e : {...e, c: e.c.filter(x => x[1].toLowerCase().includes(w))})).filter(e => e.c.length);
+    $('#news-list', el).innerHTML = newsRows(list) || '<div class="faint">Nothing found.</div>';
+  };
+  $('#news-find', el).oninput = show;
+  show();
+  return {};
+};
+// After an update: what changed since the version last seen on this computer. It comes back at every start until it
+// is closed; closing it is kept by the app (seen_version), so it stays away until the next update.
+async function newsNote() {
+  let ver = S.state?.version, seen = S.settings?.seen_version;
+  for (let i = 0; i < 60 && !(ver && seen); i++) {  // (the engine may still be starting)
+    await new Promise(r => setTimeout(r, 1000));
+    try { S.settings = await get('/api/settings'); } catch { /* next time */ }
+    ver = S.state?.version;
+    seen = S.settings?.seen_version;
+  }
+  if (!ver || !seen) return;
+  const list = logFor(newsApp()).filter(e => cmpVer(e.v, seen) > 0 && cmpVer(e.v, ver) <= 0);
+  if (!list.length) return;
+  const bg = document.createElement('div');
+  bg.className = 'ask-bg';
+  bg.innerHTML = `<div class="ask news-note" role="dialog" aria-modal="true" aria-label="What's new"><h3>What's new in ${esc(S.state.product || '')} ${esc(ver)}</h3>
+    <div class="news" tabindex="0">${newsRows(list)}</div>
+    <div class="row news-foot"><button class="btn btn-ghost" data-n="all">All versions</button><button class="btn btn-primary" data-n="ok">Got it</button></div></div>`;
+  const close = async all => {
+    bg.remove();
+    document.removeEventListener('keydown', key, true);
+    if (all) location.hash = '#/news';
+    try { S.settings = await post('/api/settings', {seen_version: ver}); } catch { /* shown again next time */ }
+  };
+  const key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(false); } };
+  bg.addEventListener('click', e => { const b = e.target.closest('[data-n]'); if (b) close(b.dataset.n === 'all'); });
+  document.addEventListener('keydown', key, true);
+  document.body.append(bg);
+  $('[data-n=ok]', bg).focus();
+}
+
+// ---- Guided setup: opens on a new installation's first start (setting setup_done), and again from Settings.
+// Short steps, each of which can be skipped: is the adapter all right, a first picture, how it looks, what it is for,
+// and in Play League what a race needs. Nothing here is special to setup: it changes the same settings and feeds as
+// the pages it points to.
+const SU = {made: 0, sys: '', use: new Set(['watch']), wantScan: false};  // made: the feed setup itself added (it may move it)
+try { SU.made = Number(sessionStorage.getItem('setup.made')) || 0; } catch { /* private window */ }
+const suMade = n => { SU.made = n; try { sessionStorage.setItem('setup.made', n); } catch { /* private window */ } };
+const setupDone = async to => {
+  try { S.settings = await post('/api/settings', {setup_done: true}); } catch { /* asked again next start */ }
+  if (to) location.hash = to;
+};
+// one setting's row: bound by data-s in views.setup
+const suRow = (t, d, ctl) => `<div class="setting"><div><div class="setting-t">${t}</div><div class="setting-d">${d}</div></div>${ctl}</div>`;
+const suSwitch = (k, t, d) => suRow(t, d, `<input type="checkbox" class="switch" data-s="${k}" aria-label="${t}">`);
+const suUrl = u => `<div class="drv-cmd"><code class="mono">${esc(u)}</code><button class="btn btn-sm" data-copy="${esc(u)}">Copy</button></div>`;
+
+views.setup = (el, arg) => {
+  const rx = isRx(), app = esc(S.state?.product || 'Play League'), win = S.state?.platform === 'windows', feed = rx ? 'feed' : 'pilot';
+  // the feed the steps show: the one setup added, else the first there is
+  const slot = () => usedSlots().find(s => s.slot === SU.made) || usedSlots()[0];
+  const goodAdapters = () => (S.state?.adapters || []).filter(a => a.usb3 && !a.driver);
+  let offVideo = null, vidKey = 0, alive = true;
+  // the live picture (steps 2 and 3)
+  const vidHtml = '<div class="su-vid"><canvas></canvas><div class="su-msg"></div></div><div class="su-under"></div>';
+  const vidShow = () => {
+    const s = slot(), n = s?.slot || 0;
+    if (n !== vidKey) {
+      offVideo?.close();
+      vidKey = n;
+      const c = $('.su-vid canvas', el);
+      c.getContext('2d').clearRect(0, 0, c.width, c.height);
+      offVideo = n ? video([n], () => $('.su-vid canvas', el)) : null;
+    }
+    const m = {no_signal: 'NO SIGNAL', opening: 'OPENING ADAPTER', no_adapter: 'NO ADAPTER', error: 'ADAPTER ERROR', paused: 'PAUSED', timing: 'TIMING ONLY', rotorhazard: 'ROTORHAZARD TIMING', usb_wait: 'NO USB PICTURE', usb_error: 'USB VIDEO ERROR'};
+    $('.su-msg', el).textContent = S.state?.scan.running ? 'LOOKING FOR QUADS' : !s ? 'NO CHANNEL CHOSEN YET' : m[s.state] || '';
+    const u = s ? `<b>${esc(s.channel)} ${Math.round(s.mhz)}</b> ${statePill(s)}${s.state === 'locked' ? `<span class="faint">${s.fps} fps</span>` : ''}` : '';
+    const box = $('.su-under', el);
+    if (box.innerHTML !== u) box.innerHTML = u;
+  };
+
+  const steps = [{
+    t: 'Adapter', h: 'Is your adapter ready?',
+    ok: () => goodAdapters().length > 0,
+    html: () => `<p class="su-lead">${app} receives video with a USB Wi-Fi adapter that has the <b>RTL8812BU</b> chip, such as the TP-Link Archer T4U v3.
+        Plug it into a <b>USB 3</b> port (usually blue). Each adapter shows one ${feed}.</p>
+      <div class="su-ads" id="su-ads"></div>
+      <div class="row"><button class="btn" id="su-rescan">Look again</button></div>
+      <div class="drv-help su-drv hidden" id="su-drv"></div>`,
+    mount() {
+      $('#su-rescan', el).onclick = () => post('/api/adapters/rescan').then(pollState).catch(() => toast('Could not look for adapters'));
+      $('#su-drv', el).addEventListener('click', copyClick);
+    },
+    update() {
+      const st = S.state, probs = st.driver_problems || [];
+      const item = (cls, head, text) => `<div class="su-ad ${cls}"><i>${cls === 'ok' ? '✓' : '!'}</i><div><b>${head}</b><div>${text}</div></div></div>`;
+      const setUp = win ? `Close ${app}, run <b>${app} - Set up adapters</b> from the Start menu, unplug the adapter, plug it back in and start ${app} again.` : '';
+      let h = st.adapters.map(a => {
+        const who = `${esc(a.label || a.name || 'Adapter')} <span class="faint">port ${esc(a.id)}</span>`;
+        if (a.driver) return item('bad', who, 'Windows has put its own Wi-Fi driver on this adapter. The steps below put the receiver driver back.');
+        if (!a.usb3) return item('bad', who, `Connected at USB 2, which is too slow for video. Try a blue USB 3 port, plugged straight into the computer.${win ? ' Already in one? Windows may have changed its driver: <a href="#/adapters/driver">how to check</a>.' : ''}`);
+        return item('ok', who, `Ready: found and connected at USB 3${win ? ', with the right driver' : ''}.`);
+      }).join('');
+      if (!st.adapters.length && probs.length) h = item('bad', 'Wrong driver', 'Windows has put its own Wi-Fi driver on your adapter. The steps below put the receiver driver back.');
+      else if (!st.adapters.length) h = st.usb_busy ? item('wait', 'Looking for adapters…', 'This takes a few seconds.')
+        : item('bad', 'No adapter found', `Plug one in, then press <b>Look again</b>.${win ? ` Already plugged in? It probably has no receiver driver yet. ${setUp}` : ''}`);
+      const box = $('#su-ads', el), d = $('#su-drv', el), sig = probs.length ? 'on' + driverFiles().join() : '';
+      if (box.dataset.h !== h) box.dataset.h = h, box.innerHTML = h;
+      $('#su-rescan', el).disabled = st.usb_busy;
+      if (d.dataset.sig !== sig) { d.dataset.sig = sig; d.classList.toggle('hidden', !sig); d.innerHTML = sig ? driverSteps() : ''; }
+    },
+  }, {
+    t: 'First picture', h: 'Get your first picture', vid: true,
+    ok: () => slot()?.state === 'locked',
+    html: () => `<p class="su-lead">Power up a quad a few metres away, then choose its video system and channel. If you don't know the channel, let ${app} look for it.</p>
+      <div class="su-form"><div class="field"><span>Video system</span><div class="seg su-seg" id="su-sys"><button data-v="analog">Analog</button><button data-v="hdzero">HDZero</button></div></div>
+        <label class="field"><span>Channel</span><select class="select" id="su-ch"></select></label></div>
+      <div class="su-scan"><button class="btn" id="su-scan">Find my quad</button><span class="hint" id="su-scanmsg"></span></div>
+      <div class="su-found" id="su-found"></div>
+      <div class="su-tip" id="su-tip"></div>`,
+    mount() {
+      const sel = $('#su-ch', el), sys = () => SU.sys || slot()?.system || 'analog';
+      const fill = () => {
+        const s = slot(), hdz = sys() === 'hdzero';
+        for (const b of $$('#su-sys button', el)) b.classList.toggle('on', b.dataset.v === sys());
+        // every band, not only those switched on: someone new does not know theirs is off (choosing one switches it on)
+        sel.innerHTML = '<option value="">Choose…</option>' + BANDS.filter(b => !hdz || b.value === 'R').map(b => `<optgroup label="${esc(b.label)}">${S.channels.filter(c => c.band === b.value)
+          .map(c => `<option value="${esc(c.name)}" data-mhz="${c.mhz}">${esc(c.name)} · ${c.mhz}</option>`).join('')}</optgroup>`).join('');
+        sel.value = s && (s.system || 'analog') === sys() ? s.channel : '';
+        if (sel.selectedIndex < 0) sel.value = '';
+      };
+      this.fill = fill;
+      this.tune = async (channel, mhz) => {
+        const band = S.channels.find(c => c.name === channel)?.band;
+        try {
+          if (band && !S.settings.bands.includes(band)) S.settings = await post('/api/settings', {bands: [...S.settings.bands, band]});
+          let n = slot()?.slot;
+          if (!n) { n = (await post('/api/pilots', {name: '', pilot_id: 0, channel, mhz})).slot; suMade(n); }
+          await post(`/api/pilots/${n}`, {system: sys(), channel, mhz});
+          await pollState();
+          fill();
+        } catch (err) { toast(err.status === 409 ? 'All 8 slots are in use' : 'Could not tune to it'); }
+      };
+      for (const b of $$('#su-sys button', el)) b.onclick = () => {
+        SU.sys = b.dataset.v;
+        const s = slot(), c = s && S.channels.find(x => x.name === s.channel);
+        fill();
+        if (c && (SU.sys === 'analog' || c.band === 'R')) this.tune(c.name, c.mhz);
+      };
+      sel.onchange = () => { const c = chosen(sel); sel.blur(); if (c.channel) this.tune(c.channel, c.mhz); };
+      // looking needs an adapter nobody uses: with one adapter, the feed setup added steps aside for it
+      $('#su-scan', el).onclick = async () => {
+        try {
+          if (!S.state.scan.spare && SU.made && usedSlots().some(s => s.slot === SU.made)) { await post(`/api/pilots/${SU.made}/remove`); suMade(0); }
+          for (let i = 0; i < 20 && !S.state.scan.spare; i++) { await new Promise(r => setTimeout(r, 250)); await pollState(); }
+          SU.sys = 'analog';
+          fill();
+          SU.wantScan = true;
+          await post('/api/scan');
+          await pollState();
+        } catch { toast('Could not start looking'); }
+      };
+      $('#su-found', el).addEventListener('click', e => {
+        const b = e.target.closest('[data-mhz]');
+        if (b) { SU.sys = 'analog'; this.tune(b.dataset.ch, Number(b.dataset.mhz)); }
+      });
+      fill();
+      this.sig = '';
+    },
+    update() {
+      const s = slot(), sc = S.state.scan, sig = s ? `${s.slot}/${s.channel}/${s.system}` : '';
+      if (sig !== this.sig && document.activeElement !== $('#su-ch', el)) { this.sig = sig; this.fill(); }
+      const can = sc.spare || (SU.made && s?.slot === SU.made), b = $('#su-scan', el);
+      b.disabled = sc.running || !can;
+      b.textContent = sc.running ? `Looking… ${sc.steps ? Math.min(99, Math.round(100 * sc.step / sc.steps)) + '%' : ''}` : 'Find my quad';
+      $('#su-scanmsg', el).textContent = sc.running ? 'Checking every channel' : !can ? (goodAdapters().length ? 'Needs an adapter that nothing is using.' : 'Needs a working adapter (step 1).') : 'Analog only: takes a few seconds.';
+      const f = SU.wantScan && !sc.running ? (sc.found.length ? '<span class="faint">Found:</span>' + sc.found.map(x => `<button class="btn btn-sm${s && s.channel === x.name ? ' btn-primary' : ''}" data-mhz="${x.mhz}" data-ch="${esc(x.name)}">${esc(x.name || x.mhz.toFixed(0))} · ${x.snr.toFixed(0)} dB</button>`).join('')
+        : '<span class="faint">No analog video found. Is the quad powered, with its antenna on, and not in pit mode?</span>') : '';
+      const fb = $('#su-found', el);
+      if (fb.dataset.h !== f) fb.dataset.h = f, fb.innerHTML = f;
+      const tip = !s || sc.running ? '' : s.state === 'locked' ? '<b class="ok-t">That works.</b> You have a picture.'
+        : s.state === 'no_signal' ? `<b>No picture yet?</b> Check the quad is on <b>${esc(s.channel)}</b> (${Math.round(s.mhz)} MHz), is not in pit mode, and that Analog or HDZero matches its video system. ${s.system === 'hdzero' ? 'HDZero can take a few seconds to appear.' : ''}`
+        : s.state === 'opening' ? 'Starting the adapter: the first time takes a few seconds.'
+        : s.state === 'no_adapter' ? 'No working adapter is free for this channel. Go back to step 1.'
+        : s.state === 'error' ? `The adapter could not start${s.error ? ': ' + esc(s.error) : ''}. Unplug it, plug it back in, then try step 1 again.`
+        : '';
+      const tb = $('#su-tip', el);
+      if (tb.dataset.h !== tip) tb.dataset.h = tip, tb.innerHTML = tip;
+    },
+  }, {
+    t: 'Picture', h: 'Set up the picture', vid: true,
+    html: () => {
+      // the computer the page runs on is the one decoding only when it is open there
+      const slow = ['localhost', '127.0.0.1'].includes(location.hostname) && navigator.hardwareConcurrency <= 4;
+      return `<p class="su-lead">These are already set to what suits most people. Switch one and watch the picture${slot()?.state === 'locked' ? '' : ' (once you have one)'}.</p>
+      ${suSwitch('diversity', 'Diversity', 'Combines both of the adapter\'s antennas into one stronger picture. Leave it on if two antennas are fitted.<div class="su-ab" id="su-ab"></div>')}
+      ${suSwitch('sharp_osd', 'Sharp OSD', 'Crisper on-screen text on analog video. Switch it off if text looks odd while flying.')}
+      ${suSwitch('two_core', 'Slower computer', `Shares the work over more processor cores, for an Intel N100, a Celeron or an older laptop. ${slow ? '<b class="ok-t">Suggested for this computer.</b>' : 'Most computers don\'t need it.'}`)}`;
+    },
+    update() {
+      const s = slot(), h = s && s.system !== 'hdzero' && s.state === 'locked' ? 'Antenna B now: ' + abInfo(s) : '';
+      const b = $('#su-ab', el);
+      if (b.dataset.h !== h) b.dataset.h = h, b.innerHTML = h;
+    },
+  }, {
+    t: 'Use', h: 'What will you use it for?',
+    html: () => {
+      const c = (k, t, d) => `<button class="su-use" data-use="${k}" aria-pressed="false"><b>${t}</b><span>${d}</span></button>`;
+      return `<p class="su-lead">Choose as many as you like. You'll only see what each one needs.</p>
+      <div class="su-uses">${c('watch', 'Watching', 'Feeds on this screen')}${c('obs', 'OBS', 'Streaming or recording with OBS')}${c('ts', 'FPV Trackside', 'Send the feeds to Trackside')}
+      </div><div id="su-panels"></div>`;
+    },
+    mount() {
+      $('.su-uses', el).onclick = e => {
+        const b = e.target.closest('[data-use]');
+        if (!b) return;
+        SU.use[SU.use.has(b.dataset.use) ? 'delete' : 'add'](b.dataset.use);
+        this.show();
+      };
+      $('#su-panels', el).addEventListener('click', copyClick);
+      this.show = () => {
+        for (const b of $$('[data-use]', el)) { const on = SU.use.has(b.dataset.use); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }
+        const s = slot(), n = s?.slot || 1, ts = S.state.trackside;
+        const box = (t, h) => `<div class="su-panel"><h3>${t}</h3>${h}</div>`;
+        let h = '';
+        if (SU.use.has('watch')) h += box('Watching', `<ul>
+          <li>The <b>Live</b> page shows every feed. Click one to see it alone, and press F11 for full screen.</li>
+          <li><b>+ Watch a channel</b> there adds another feed, one per adapter.</li>
+          ${S.state.lowlat?.supported ? '<li><b>Low latency</b> opens one feed in its own window with the least delay, for flying.</li>' : ''}
+          <li><b>Record</b> saves the feeds as video files. The folder and quality are in Settings → Recording.</li></ul>`);
+        if (SU.use.has('obs')) h += box('OBS', `<p>In OBS: Sources → + → <b>Browser</b>. Paste this address, with width 1280 and height 960:</p>
+          ${suUrl(s?.url || `http://localhost:${S.state.port}/pilot/${n}`)}
+          <p>The <b>OBS</b> page has the address of every other feed and source.</p>`);
+        if (SU.use.has('ts')) h += box('FPV Trackside', ts && !ts.supported ? '<p>Not available on this computer yet.</p>'
+          : suSwitch('ts_on', 'Send the feeds to FPV Trackside', `Then in Trackside: <b>Video Setup → Add → RTMP Server</b>, once per ${feed}, keeping the port it suggests. Is Trackside on another computer? Put its address in Settings → OBS.`));
+        $('#su-panels', el).innerHTML = h;
+        bind($('#su-panels', el));
+      };
+      this.show();
+    },
+  }];
+  const n = Math.min(steps.length, Math.max(1, Number(arg) || 1)), step = steps[n - 1], last = n === steps.length;
+
+  // the same switches as in Settings
+  function bind(root) {
+    for (const c of $$('[data-s]', root)) {
+      const k = c.dataset.s, set = () => { if (c.type === 'checkbox') c.checked = !!S.settings[k]; else c.value = S.settings[k]; };
+      set();
+      c.addEventListener('change', async () => {
+        try { S.settings = await post('/api/settings', {[k]: c.type === 'checkbox' ? c.checked : c.value}); } catch { toast('Could not change it'); }
+        set();
+      });
+    }
+  }
+
+  el.innerHTML = `<div class="su"><div class="view-head"><h1>Set up ${app}</h1><div class="spacer"></div><button class="btn btn-ghost" id="su-close">Close setup</button></div>
+    <nav class="steps su-steps" aria-label="Setup steps">${steps.map((x, i) => `<a class="step ${i + 1 === n ? 'now' : i + 1 < n ? 'done' : ''}" href="#/setup/${i + 1}"${i + 1 === n ? ' aria-current="step"' : ''}><i>${i + 1}</i>${x.t}</a>`).join('')}</nav>
+    <div class="card"><div class="card-b"><h2>${step.h}</h2>
+      ${step.vid ? `<div class="su-two"><div>${step.html()}</div><div>${vidHtml}</div></div>` : step.html()}</div>
+      <div class="su-foot"><button class="btn" id="su-back"${n === 1 ? ' disabled' : ''}>Back</button><div class="spacer"></div><button class="btn btn-primary" id="su-next"></button></div></div>
+    <p class="hint">You can open this again from Settings at any time.</p></div>`;
+  bind(el);
+  step.mount?.();
+  const home = rx ? '#/live' : '#/dash';
+  $('#su-close', el).onclick = () => { toast('Open it again from Settings'); setupDone(home); };
+  $('#su-back', el).onclick = () => { location.hash = `#/setup/${n - 1}`; };
+  $('#su-next', el).onclick = () => { if (last) setupDone(home); else location.hash = `#/setup/${n + 1}`; };
+  const update = () => {
+    if (!S.state) return;
+    if (step.vid) vidShow();
+    step.update?.();
+    const good = !step.ok || step.ok(), b = $('#su-next', el), t = last ? 'Finish' : good ? 'Next' : 'Skip this step';
+    if (b.textContent !== t) b.textContent = t;
+    b.classList.toggle('btn-primary', good);
+  };
+  const off = onState(update);
+  update();
+  return {unmount() { alive = false; off(); offVideo?.close(); }};
+};
+
 views.log = el => {
   el.innerHTML = `<div class="view-head"><h1>Log</h1></div>
     <div class="card"><div class="card-h"><h3>CPU use</h3><span class="hint">% of one core, from the system's own count, every 2 s</span><div class="spacer"></div>
@@ -1101,8 +1675,10 @@ views.log = el => {
   try { S.state = await get('/api/state'); } catch { /* the engine may still be starting */ }
   applyEdition();  // before the first full poll: Play RX must not ask for the race start
   await pollState().catch(() => {});
+  if (S.settings.setup_done === false && !location.hash) location.replace('#/setup');  // a new installation: the guided setup, until it is finished or closed
   route();
   every(400, pollState);
+  newsNote();
   // live events: a pass, a phase change or a league edit refreshes at once (the poll is the fallback)
   let soon = 0;
   renderObsSwitch();

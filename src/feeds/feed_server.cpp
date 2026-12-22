@@ -89,6 +89,13 @@ struct Watching {
   ~Watching() { n--; }
 };
 
+// The player is on this computer (127.x.x.x).
+bool from_here(SOCKET s) {
+  sockaddr_in a{};
+  socklen_t n = sizeof a;
+  return getpeername(s, reinterpret_cast<sockaddr *>(&a), &n) == 0 && a.sin_family == AF_INET && (ntohl(a.sin_addr.s_addr) >> 24) == 127;
+}
+
 // "/pilot/3?name=0" -> slot 3 (0 if the prefix does not match or the number is out of range)
 int slot_from(const std::string &path, const char *prefix) {
   const size_t n = std::strlen(prefix);
@@ -102,7 +109,7 @@ int slot_from(const std::string &path, const char *prefix) {
 #if !defined(_WIN32) || defined(ARX_TURBOJPEG)
 // libjpeg-turbo straight from the decoder's BGRX (one compressor per thread). Windows too when it is built in:
 // about a third less time per picture than WIC (0.42 vs 0.63 ms at 720 x 480, same size), and no BGR copy first.
-bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out) {
+bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out, bool colour_422) {
   if (w <= 0 || h <= 0) return false;
   thread_local tjhandle tj = tjInitCompress();
   if (!tj) return false;
@@ -110,7 +117,7 @@ bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<u
   unsigned long n = 0;
   const int q = std::clamp(static_cast<int>(quality * 100 + 0.5f), 1, 100);
   // the accurate DCT (not TJFLAG_FASTDCT): with SIMD it costs little, and the picture is the point
-  if (tjCompress2(tj, bgrx, w, 0, h, TJPF_BGRX, &buf, &n, TJSAMP_420, q, 0) != 0) {
+  if (tjCompress2(tj, bgrx, w, 0, h, TJPF_BGRX, &buf, &n, colour_422 ? TJSAMP_422 : TJSAMP_420, q, 0) != 0) {
     tjFree(buf);
     return false;
   }
@@ -119,7 +126,7 @@ bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<u
   return true;
 }
 #else
-bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out) {
+bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out, bool colour_422) {
   // one COM apartment and WIC factory per thread
   thread_local bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
   thread_local IWICImagingFactory *factory = [] {
@@ -156,6 +163,15 @@ bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<u
     v.vt = VT_R4;
     v.fltVal = quality;
     props->Write(1, &opt, &v);
+    if (colour_422) {
+      PROPBAG2 sub{};
+      sub.pstrName = const_cast<LPOLESTR>(L"JpegYCrCbSubsampling");
+      VARIANT sv;
+      VariantInit(&sv);
+      sv.vt = VT_UI1;
+      sv.bVal = 2;  // WICJpegYCrCbSubsampling422
+      props->Write(1, &sub, &sv);
+    }
     if (FAILED(frame->Initialize(props))) break;
     if (FAILED(frame->SetSize(static_cast<UINT>(w), static_cast<UINT>(h)))) break;
     WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
@@ -299,26 +315,27 @@ void FeedServer::clear(int slot) {
   notify_any();
 }
 
-bool FeedServer::jpeg_of(int slot, uint64_t &seq, std::vector<uint8_t> &out) {
+bool FeedServer::jpeg_of(int slot, uint64_t &seq, std::vector<uint8_t> &out, bool sharp) {
+  const int k = sharp ? 1 : 0;
   Slot &s = _slots[slot];
   std::unique_lock<std::mutex> l(s.m);
   if (s.bgrx.empty() || now_ms() - s.t_ms > 1000) return false;  // stale: treat as no signal
-  if (s.jpeg_seq != s.seq) {
+  if (s.jpeg_seq[k] != s.seq) {
     // encode outside the lock (the decoder thread must never wait on JPEG work)
     std::vector<uint8_t> px = s.bgrx;
     const int w = s.w, h = s.h;
     const uint64_t sq = s.seq;
     l.unlock();
     std::vector<uint8_t> j;
-    if (!encode_jpeg(px.data(), w, h, 0.85f, j)) return false;
+    if (!encode_jpeg(px.data(), w, h, sharp ? 0.95f : 0.85f, j, sharp)) return false;
     l.lock();
-    if (sq > s.jpeg_seq) {
-      s.jpeg = std::move(j);
-      s.jpeg_seq = sq;
+    if (sq > s.jpeg_seq[k]) {
+      s.jpeg[k] = std::move(j);
+      s.jpeg_seq[k] = sq;
     }
   }
-  seq = s.jpeg_seq;
-  out = s.jpeg;
+  seq = s.jpeg_seq[k];
+  out = s.jpeg[k];
   return true;
 }
 
@@ -467,6 +484,7 @@ void FeedServer::serve_mjpeg(uintptr_t sock, int slot) {
   int64_t last_send = 0;
   std::vector<uint8_t> j;
   Watching w(_viewers);
+  const bool here = from_here(s);
   perf::name_thread("video MJPEG");
   while (!_stop) {
     {
@@ -476,7 +494,7 @@ void FeedServer::serve_mjpeg(uintptr_t sock, int slot) {
     }
     if (_stop) break;
     uint64_t seq = 0;
-    const bool live = jpeg_of(slot, seq, j);
+    const bool live = jpeg_of(slot, seq, j, here && _sharp);
     if (live && seq == sent) continue;
     if (!live) {
       if (now_ms() - last_send < 500) continue;  // no signal: a black frame twice a second
@@ -577,6 +595,7 @@ void FeedServer::serve_ws(uintptr_t sock, const std::string &key, const std::vec
   std::vector<uint64_t> sent(kMaxSlots + 1, ~0ull);
   std::vector<uint8_t> j;
   Watching w(obs ? _obs_viewers : _viewers);
+  const bool here = from_here(s);
   perf::name_thread(obs ? "video to OBS" : "video to app");  // (JPEG encoding happens on these threads)
   while (!_stop) {
     uint64_t any;
@@ -597,7 +616,7 @@ void FeedServer::serve_ws(uintptr_t sock, const std::string &key, const std::vec
     for (int n : slots) {
       if (obs && !_broadcast) break;  // the OBS switch is off: no pictures, nothing encoded for this page
       uint64_t seq = 0;
-      if (!jpeg_of(n, seq, j) || seq == sent[n]) continue;
+      if (!jpeg_of(n, seq, j, here && _sharp) || seq == sent[n]) continue;
       const uint8_t tag = static_cast<uint8_t>(n);
       if (!ws_send(s, 0x2, &tag, 1, j.data(), j.size())) return;
       sent[n] = seq;

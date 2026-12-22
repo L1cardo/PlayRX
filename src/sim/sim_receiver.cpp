@@ -5,6 +5,8 @@
 // arx::sim::configure() first: how many adapters, which recordings. Each recording's .json gives its centre
 // frequency (centre_hz); the transmitter in it stays there, so tuning elsewhere moves it in the band and a
 // step far from it shows only noise. Bank pacing is real time.
+#include <system_error>
+#include <filesystem>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -247,6 +249,7 @@ void Receiver::worker() {
   std::vector<double> ph(recs.size(), 0);
   for (size_t r = 0; r < recs.size(); r++) pos[r] = (static_cast<size_t>(me) * 977777 * 2) % recs[r]->iq.size();
   std::vector<std::complex<float>> acc(N);
+  bool lost = false;
   // two video antennas: each path a Rayleigh fading channel (Jakes: 8 rays, ~4 Hz Doppler, a quad at speed),
   // independent of the other; the signal at amplitude kAmp, noise set by snr_db
   struct Ray { double f, ph; };
@@ -298,11 +301,17 @@ void Receiver::worker() {
     // every recording at 40 MS/s, moved by (its centre - hw centre); decimated naively for lower rates
     const int dec = static_cast<int>(std::lround(40e6 / m.fs));
     std::fill(acc.begin(), acc.end(), std::complex<float>{});
+    // for tests: every transmitter is off while the file named by ARX_SIM_LOST exists (a feed that is lost and comes back)
+    static const char *lost_file = std::getenv("ARX_SIM_LOST");
+    if (lost_file && seq % 100 == 0) {
+      std::error_code ec;
+      lost = std::filesystem::exists(lost_file, ec);
+    }
     for (size_t r = 0; r < recs.size(); r++) {
       const auto &rec = *recs[r];
       const double move = rec.centre - m.centre_hz;
       const size_t len = rec.iq.size();
-      if (std::fabs(move) >= 30e6) {
+      if (lost || std::fabs(move) >= 30e6) {
         pos[r] = (pos[r] + 2 * N * dec) % len;  // keep time running while out of band
         continue;
       }

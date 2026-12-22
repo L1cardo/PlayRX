@@ -69,6 +69,7 @@ bool g_headless = true;
 #include "adapters.h"
 #include "receiver.h"  // wsdr::kPid8812bu
 #include "usbmode.h"   // wsdr::request_usb3
+#include "dvr.h"
 #include "live_out.h"
 #ifdef _WIN32
 #include "vcam_writer.h"
@@ -260,6 +261,15 @@ struct Settings {
   bool comb = true;         // picture: comb filter (no ringing) vs the classic notch (DecoderOpts::luma_filter via ARX_LUMA)
   int msps = 20;            // receiver sample rate while watching: 20 (robust on Windows USB) or 40 (wider, cleaner)
   bool diversity = true;    // video from both of each adapter's antennas (A + B combined), like diversity goggles
+  // the DVR: every slot recorded while it is on (H.264 MP4), oldest deleted past the limit. Play League: on from the
+  // start; Play RX: off at every start, until Record is pressed (load_settings)
+  bool dvr_on = true;
+  std::string dvr_dir;      // "" = Videos\<the app's name> (simulator: next to the app)
+  double dvr_max_gb = 100;
+  std::string dvr_quality = "standard";  // small | standard | high | max | custom (dvr_mbps, the same for every feed)
+  double dvr_mbps = 6;
+  int dvr_hold_s = 10;        // a lost feed: seconds its recording goes on, waiting for it (dvr_hold_ok)
+  bool dvr_nosignal = false;  // go on recording a slot with no signal: its static (analog), else black
   bool repair = false;      // sparkle repair: FM clicks patched over, badly hit lines kept from the last field
   bool offset_tune = true;  // tune each receiver ~4 MHz beside its pilot (off the chip's DC point: no edge stripes)
   bool acomb = true;        // adaptive comb: clean OSD text (no halo, no rainbow edges); NTSC with the comb filter on
@@ -267,6 +277,9 @@ struct Settings {
   bool two_core = false;    // each feed decoded on two cores (kp::set_two_core_decode): slower PCs whose one core can't keep up
   bool hd = false;          // HD picture on every feed (Live view's HD button): steady picture, channel filter
   bool sharp_osd = true;    // Sharp OSD (Settings -> Picture): clean colour at sharp edges + still weave (full vertical detail where still)
+  bool hdz_clean = true;    // HDZero clean-up (Settings -> Picture): badly received blocks kept as they were, strays repaired
+  bool show_static = false; // analog, no signal: the receiver's static instead of NO SIGNAL (Settings -> Picture)
+  bool sharp_feeds = true;  // Sharper feeds (Settings -> Picture): lighter JPEG compression to the app and OBS on this computer
   bool usb3_recovery = true; // USB 3 recovery (Settings -> Receivers): free a locked-up adapter USB link in place (wsdr::set_usb3_recovery)
   // a race without a heat loaded (Start race on whoever is in the slots): its format
   std::string quick_mode = "laps";  // laps (first to N, the default) | practice | timed | best3
@@ -301,7 +314,15 @@ struct Settings {
   std::string nodes;      // race PC: feed nodes added by hand, "host:port" comma separated
   std::string rh_mode = "laps";  // laps: RH's laps | crossings: RH's raw gate crossings, timed here
   bool lowlat_solo = false;      // low latency mode: pause the other feeds while it is on
+  bool setup_done = true;        // the guided setup was finished or closed (false: a new installation, it opens at the start)
+  std::string seen_version;      // the version whose What's new note was closed on this computer (shown again after an update)
 } g_settings;
+std::filesystem::path dvr_folder();  // the DVR's folder (Settings, else the app's own in Videos)
+// Settings -> Recording -> Quality: megabits a second for an analog picture (measured with dvr_test on a real
+// recording: brightness PSNR 28 / 31 / 33 / 36 dB). HDZero's bigger pictures get more (Dvr::configure, scaled).
+double dvr_quality_mbps(const std::string &q) { return q == "small" ? 2 : q == "standard" ? 4 : q == "high" ? 8 : q == "max" ? 15 : 0; }
+bool dvr_hold_ok(int s) { return s == 0 || s == 5 || s == 10 || s == 15 || s == 30 || s == 60; }  // as offered in Settings
+bool dvr_quality_ok(const std::string &q) { return q == "custom" || dvr_quality_mbps(q) > 0; }
 constexpr const char *kAllBands = "ABEFRL";
 
 // The channel a frequency is: `prefer` when it names one within 3 MHz (R7 and F8 are both 5880), else the
@@ -386,6 +407,7 @@ const bool g_signals_blocked = [] {
 }();
 #endif
 arx::FeedServer g_feeds;
+arx::Dvr g_dvr;
 arx::LiveOut g_live;  // FPV Trackside / RTMP: every pilot's video as a stream
 #ifdef _WIN32
 arx::VCamWriter g_vcam;  // virtual cameras: every pilot as its own video device ("Play League Pilot 1" ...)
@@ -467,6 +489,7 @@ struct App {
 
   std::mutex adapters_m;
   std::vector<arx::AdapterInfo> adapters, adapters_new;
+  std::vector<arx::DriverProblem> driver_problems, driver_problems_new;  // adapters Windows gave its Wi-Fi driver
   std::string adapters_log;
   std::thread usb_thread;
   std::atomic<bool> usb_busy{false};
@@ -477,7 +500,7 @@ struct App {
   bool sim_two = false;  // --sim-two-antennas: path B a second video antenna (fading), not a gate antenna
   double sim_snr = 12;   // --sim-snr DB: its mean SNR
   int port = 8090;
-  bool lan = false, devtools = false, force_headless = false;  // force_headless: Linux --headless
+  bool lan = false, devtools = false, force_headless = false;  // force_headless: --headless (Linux, Windows)
   std::string feed_error;
   std::filesystem::path web_dir;
 } g_app;
@@ -500,7 +523,7 @@ bool rh_only() { return !kRx && g_settings.rh_on && g_settings.timing_only; }
 std::string g_pin[kMaxSlots + 1];
 // Picture shape per slot: 0 auto (16:9 when the camera says so: PAL WSS / NTSC ID-1), 1 4:3, 2 16:9. A 16:9 camera
 // squeezes its picture into the 4:3 frame; slot_frame un-squeezes it, with black bars above and below, in the same
-// frame size (nothing that shows it changes size). g_wide: the shape in force (every tick).
+// 4:3 frame shape (nothing that shows it changes size). g_wide: the shape in force (every tick).
 int g_shape[kMaxSlots + 1] = {};
 std::atomic<bool> g_wide[kMaxSlots + 1];
 // The slot's video from a capture device (a USB video receiver, a capture card): its id, "" = from the adapter.
@@ -631,12 +654,13 @@ void save_settings() {
   const Settings &s = g_settings;
   std::ostringstream f;
   f << "# AnalogRX settings\nbands=" << s.bands << "\nlan=" << s.lan << "\nguided=" << s.guided << "\nauto_gate=" << s.auto_gate << "\npasses=" << s.passes
-    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nacomb=" << s.acomb << "\nsmooth_lines=" << s.smooth_lines << "\ntwo_core=" << s.two_core << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
+    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nacomb=" << s.acomb << "\nsmooth_lines=" << s.smooth_lines << "\ntwo_core=" << s.two_core << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nshow_static=" << s.show_static << "\nsharp_feeds=" << s.sharp_feeds << "\nhdz_clean=" << s.hdz_clean << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
     << "\nquick_time=" << s.quick_time << "\nquick_cap=" << s.quick_cap << "\npin_league=" << s.pin_league << "\nobs_on=" << s.obs_on << "\nobs_sources=" << s.obs_sources << "\nobs_url=" << s.obs_url << "\nobs_pass=" << s.obs_pass
+    << "\ndvr_on=" << s.dvr_on << "\ndvr_dir=" << s.dvr_dir << "\ndvr_max_gb=" << s.dvr_max_gb << "\ndvr_quality=" << s.dvr_quality << "\ndvr_mbps=" << s.dvr_mbps << "\ndvr_hold_s=" << s.dvr_hold_s << "\ndvr_nosignal=" << s.dvr_nosignal
     << "\nscene_pre=" << s.scene_pre << "\nscene_race=" << s.scene_race << "\nscene_results=" << s.scene_results
     << "\nrh_on=" << s.rh_on << "\nrh_url=" << s.rh_url << "\nrh_user=" << s.rh_user << "\nrh_pass=" << s.rh_pass << "\nrh_sync=" << s.rh_sync << "\nrh_skip=" << s.rh_skip
     << "\nrh_control=" << s.rh_control << "\nrh_mode=" << s.rh_mode << "\nnode_mode=" << s.node_mode << "\nnode_name=" << s.node_name
-    << "\nnodes=" << s.nodes << "\nlowlat_solo=" << s.lowlat_solo << "\n";
+    << "\nnodes=" << s.nodes << "\nlowlat_solo=" << s.lowlat_solo << "\nsetup_done=" << s.setup_done << "\nseen_version=" << s.seen_version << "\n";
   write_file_safe(settings_path(), f.str());
 }
 
@@ -674,6 +698,12 @@ void load_settings() {
       g_settings.hd = v == "1";
     } else if (k == "sharp_osd") {
       g_settings.sharp_osd = v == "1";
+    } else if (k == "hdz_clean") {
+      g_settings.hdz_clean = v == "1";
+    } else if (k == "show_static") {
+      g_settings.show_static = v == "1";
+    } else if (k == "sharp_feeds") {
+      g_settings.sharp_feeds = v == "1";
     } else if (k == "usb3_recovery") {
       g_settings.usb3_recovery = v == "1";
     } else if (k == "passes") {
@@ -746,6 +776,20 @@ void load_settings() {
       g_settings.node_name = v;
     } else if (k == "nodes") {
       g_settings.nodes = v;
+    } else if (k == "dvr_on") {
+      g_settings.dvr_on = v == "1";
+    } else if (k == "dvr_dir") {
+      g_settings.dvr_dir = v;
+    } else if (k == "dvr_max_gb") {
+      g_settings.dvr_max_gb = std::clamp(std::atof(v.c_str()), 1.0, 100000.0);
+    } else if (k == "dvr_quality") {
+      if (dvr_quality_ok(v)) g_settings.dvr_quality = v;
+    } else if (k == "dvr_hold_s") {
+      if (dvr_hold_ok(std::atoi(v.c_str()))) g_settings.dvr_hold_s = std::atoi(v.c_str());
+    } else if (k == "dvr_nosignal") {
+      g_settings.dvr_nosignal = v == "1";
+    } else if (k == "dvr_mbps") {
+      g_settings.dvr_mbps = std::clamp(std::atof(v.c_str()), 1.0, 50.0);
     } else if (k == "rh_on") {
       g_settings.rh_on = v == "1";
     } else if (k == "rh_url") {
@@ -764,6 +808,25 @@ void load_settings() {
       g_settings.rh_mode = v == "crossings" ? "crossings" : "laps";
     } else if (k == "lowlat_solo") {
       g_settings.lowlat_solo = v == "1";
+    } else if (k == "setup_done") {
+      g_settings.setup_done = v != "0";
+    } else if (k == "seen_version") {
+      g_settings.seen_version = v;
+    }
+  }
+  f.close();
+  if (kRx) {
+    g_settings.timing_only = false;  // lap timing is Play League's: here it would only stop the video
+    g_settings.dvr_on = false;       // Play RX records only from a press of Record: never by itself after a start
+  }
+  if (g_settings.seen_version.empty()) {
+    std::error_code ec;
+    const bool fresh = !std::filesystem::exists(settings_path(), ec) && !ec;
+    // a first start has nothing to catch up on; settings from before this was kept: what came after the last release
+    g_settings.seen_version = fresh ? kVersion : kRx ? "0.9.3.43" : "0.9.3.49";
+    if (fresh) {
+      g_settings.setup_done = std::filesystem::exists(config_path(), ec);  // nothing set up here before: the guided setup
+      save_settings();  // so the next version is seen as an update
     }
   }
 }
@@ -777,19 +840,21 @@ std::string settings_json() {
   o << "],\"lan\":" << b(s.lan) << ",\"lan_active\":" << b(g_app.lan) << ",\"port\":" << g_feeds.port()
     << ",\"guided\":" << b(s.guided) << ",\"auto_gate\":" << b(s.auto_gate)
     << ",\"passes\":" << s.passes << ",\"voice\":" << b(s.voice)
-    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << b(s.diversity) << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"acomb\":" << b(s.acomb) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"two_core\":" << b(s.two_core) << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
+    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << b(s.diversity) << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"acomb\":" << b(s.acomb) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"two_core\":" << b(s.two_core) << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"show_static\":" << b(s.show_static) << ",\"sharp_feeds\":" << b(s.sharp_feeds) << ",\"hdz_clean\":" << b(s.hdz_clean) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
     << ",\"quick_laps\":" << s.quick_laps << ",\"quick_time\":" << s.quick_time << ",\"quick_cap\":" << b(s.quick_cap) << ",\"pin_league\":" << s.pin_league << ",\"obs_on\":" << b(s.obs_on) << ",\"obs_sources\":" << b(s.obs_sources)
     << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
     << ",\"obs_url\":" << q(s.obs_url) << ",\"obs_pass_set\":" << b(!s.obs_pass.empty()) << ",\"scene_pre\":" << q(s.scene_pre)
     << ",\"scene_race\":" << q(s.scene_race) << ",\"scene_results\":" << q(s.scene_results)
-    << ",\"rh_on\":" << b(s.rh_on)
+    << ",\"dvr_on\":" << b(s.dvr_on) << ",\"dvr_dir\":" << q(s.dvr_dir) << ",\"dvr_dir_now\":" << q(narrow(dvr_folder().wstring()))
+    << ",\"dvr_max_gb\":" << num(s.dvr_max_gb, 0) << ",\"dvr_quality\":" << q(s.dvr_quality) << ",\"dvr_mbps\":" << num(s.dvr_mbps, 1) << ",\"dvr_hold_s\":" << s.dvr_hold_s << ",\"dvr_nosignal\":" << b(s.dvr_nosignal) << ",\"rh_on\":" << b(s.rh_on)
     << ",\"rh_url\":" << q(s.rh_url) << ",\"rh_user\":" << q(s.rh_user) << ",\"rh_pass_set\":" << b(!s.rh_pass.empty())
     << ",\"rh_sync\":" << b(s.rh_sync) << ",\"rh_skip\":" << q(s.rh_skip) << ",\"rh_control\":" << b(s.rh_control) << ",\"rh_mode\":" << q(s.rh_mode)
-    << ",\"node_mode\":" << b(s.node_mode) << ",\"node_name\":" << q(s.node_name) << ",\"nodes\":" << q(s.nodes) << "}";
+    << ",\"node_mode\":" << b(s.node_mode) << ",\"node_name\":" << q(s.node_name) << ",\"nodes\":" << q(s.nodes) << ",\"setup_done\":" << b(s.setup_done) << ",\"seen_version\":" << q(s.seen_version) << "}";
   return o.str();
 }
 
 void publish_info(int n);
+void dvr_apply();
 void node_apply();
 std::string clean_name(std::string s);
 void live_apply();
@@ -828,6 +893,19 @@ void apply_settings(const std::string &body) {
   if (jhas(body, "sharp_osd")) {
     s.sharp_osd = jbool(body, "sharp_osd");
     KP_LOGI("sharp OSD %s", s.sharp_osd ? "on" : "off");  // the radios pick it up on the next tick
+  }
+  if (jhas(body, "hdz_clean")) {
+    s.hdz_clean = jbool(body, "hdz_clean");
+    KP_LOGI("HDZero clean-up %s", s.hdz_clean ? "on" : "off");  // the radios pick it up on the next tick
+  }
+  if (jhas(body, "show_static")) {
+    s.show_static = jbool(body, "show_static");
+    KP_LOGI("static with no signal %s", s.show_static ? "on" : "off");  // the radios pick it up on the next tick
+  }
+  if (jhas(body, "sharp_feeds")) {
+    s.sharp_feeds = jbool(body, "sharp_feeds");
+    g_feeds.set_sharp(s.sharp_feeds);
+    KP_LOGI("sharper feeds %s", s.sharp_feeds ? "on" : "off");
   }
   if (jhas(body, "usb3_recovery")) {
     s.usb3_recovery = jbool(body, "usb3_recovery");
@@ -872,7 +950,12 @@ void apply_settings(const std::string &body) {
   if (jhas(body, "rate")) s.rate = std::clamp(static_cast<int>(jnum(body, "rate")), -5, 5);
   if (jhas(body, "pitch")) s.pitch = std::clamp(static_cast<int>(jnum(body, "pitch")), -10, 10);
   if (jhas(body, "voice_id")) s.voice_id = jstr(body, "voice_id");
-  if (jhas(body, "timing_only")) s.timing_only = jbool(body, "timing_only");
+  if (jhas(body, "timing_only")) s.timing_only = !kRx && jbool(body, "timing_only");
+  if (jhas(body, "setup_done")) s.setup_done = jbool(body, "setup_done");
+  if (jhas(body, "seen_version")) {
+    const std::string v = jstr(body, "seen_version");
+    if (!v.empty() && v.size() < 24 && v.find_first_not_of("0123456789.") == std::string::npos) s.seen_version = v;
+  }
   if (jhas(body, "timing_wide")) s.timing_wide = jbool(body, "timing_wide");
   if (jhas(body, "portable") && jbool(body, "portable") != s.portable) {
     s.portable = jbool(body, "portable");
@@ -922,6 +1005,16 @@ void apply_settings(const std::string &body) {
     s.nodes = line(jstr(body, "nodes"));
     std::lock_guard<std::mutex> l(g_nodes_m);
     g_nodes_manual = s.nodes;
+  }
+  if (jhas(body, "dvr_on") || jhas(body, "dvr_dir") || jhas(body, "dvr_max_gb") || jhas(body, "dvr_quality") || jhas(body, "dvr_mbps") || jhas(body, "dvr_nosignal") || jhas(body, "dvr_hold_s")) {
+    if (jhas(body, "dvr_quality") && dvr_quality_ok(jstr(body, "dvr_quality"))) s.dvr_quality = jstr(body, "dvr_quality");
+    if (jhas(body, "dvr_mbps")) s.dvr_mbps = std::clamp(jnum(body, "dvr_mbps"), 1.0, 50.0);
+    if (jhas(body, "dvr_on")) s.dvr_on = jbool(body, "dvr_on");
+    if (jhas(body, "dvr_hold_s") && dvr_hold_ok(static_cast<int>(jnum(body, "dvr_hold_s")))) s.dvr_hold_s = static_cast<int>(jnum(body, "dvr_hold_s"));
+    if (jhas(body, "dvr_nosignal")) s.dvr_nosignal = jbool(body, "dvr_nosignal");
+    if (jhas(body, "dvr_dir")) s.dvr_dir = line(jstr(body, "dvr_dir"));
+    if (jhas(body, "dvr_max_gb")) s.dvr_max_gb = std::clamp(jnum(body, "dvr_max_gb"), 1.0, 100000.0);
+    dvr_apply();
   }
   if (jhas(body, "ts_on") || jhas(body, "ts_host") || jhas(body, "ts_port") || jhas(body, "ts_fps") || jhas(body, "ts_kbps") || jhas(body, "ts_bars")) {
     if (jhas(body, "ts_bars")) s.ts_bars = jbool(body, "ts_bars");
@@ -1067,66 +1160,134 @@ void publish_info(int n) {
   if (ext_video(n)) in.locked = net_video(n) ? g_net[n].connected() && now_ms() - g_net[n].last_frame_ms() < 1500  // a feed node: pictures arriving
                                     : g_cap[n].running() && now_ms() - g_cap[n].last_frame_ms() < 1500;  // USB video: pictures arriving
   g_feeds.set_info(n, in);
+  g_dvr.set_pilot(n, s->name, in.channel, s->pilot_id);  // the next recording segment carries it
 }
 
-// One picture of slot n (BGRX) to everyone who shows or sends it.
-// A 16:9 camera (g_wide): the picture is un-squeezed into the middle 3/4 of the frame's height, black above and
-// below, so every view, recording and output keeps its 4:3 size and shows the picture 16:9. (The Trackside stream
-// gets the squeezed picture and makes its own 16:9 frame from it.)
-void slot_frame(int n, const uint8_t *bgrx, int w, int h) {
+// Where pictures of static go (set with every tick from the settings; read on the decoder threads)
+std::atomic<bool> g_static_show{false}, g_static_rec{false};
+enum class Pic { Real, Static, Stray };  // Stray: a picture or two out of noise or a very weak signal, amid the static
+
+// One picture of slot n (BGRX) to everyone who shows, records or sends it.
+// A 16:9 camera (g_wide): black bars above and below un-squeeze the picture inside the same 4:3 frame, so every view,
+// recording and output keeps its shape and shows the picture 16:9. The frame grows by the bars (480 lines -> 640,
+// 576 -> 768, HDZero's 720 -> 960) and the picture keeps every line it came with. The virtual cameras give 480 lines whatever they get:
+// theirs is scaled into the middle 3/4 instead, as is a picture already taller than PAL (a capture card's 1080
+// lines). (The Trackside stream gets the squeezed picture and makes its own 16:9 frame from it.)
+void squeeze_bars(const uint8_t *bgrx, int w, int h, std::vector<uint8_t> &lb) {
+  const size_t row = static_cast<size_t>(w) * 4;
+  lb.assign(row * h, 0);
+  const int ph = (h * 3 / 4) & ~1, y0 = ((h - ph) / 2) & ~1;
+  for (int y = 0; y < ph; y++) {
+    const float fy = (y + 0.5f) * h / ph - 0.5f;
+    const int a = std::clamp(static_cast<int>(fy), 0, h - 2);
+    const int t = static_cast<int>(std::clamp(fy - a, 0.f, 1.f) * 256.f + 0.5f);
+    const uint8_t *r0 = bgrx + row * a, *r1 = r0 + row;
+    uint8_t *d = lb.data() + row * (y0 + y);
+    for (size_t i = 0; i < row; i++) d[i] = static_cast<uint8_t>((r0[i] * (256 - t) + r1[i] * t + 128) >> 8);
+  }
+}
+#ifdef _WIN32
+// 2/3 the size each way: every 3 x 3 pixels to 2 x 2, each the average of what it covers (weights 2 1 / 1 2).
+void two_thirds(const uint8_t *in, int w, int h, std::vector<uint8_t> &out) {
+  const int ow = w / 3 * 2, oh = h / 3 * 2;
+  out.resize(static_cast<size_t>(ow) * oh * 4);
+  for (int y = 0; y < oh; y++) {
+    const int sy = y / 2 * 3 + (y & 1), wy = y & 1 ? 1 : 2;  // rows sy (weight wy) and sy + 1 (3 - wy)
+    const uint8_t *r0 = in + static_cast<size_t>(sy) * w * 4, *r1 = r0 + static_cast<size_t>(w) * 4;
+    uint8_t *d = out.data() + static_cast<size_t>(y) * ow * 4;
+    for (int x = 0; x < ow; x++) {
+      const int sx = (x / 2 * 3 + (x & 1)) * 4, wx = x & 1 ? 1 : 2;
+      for (int c = 0; c < 4; c++)
+        d[4 * x + c] = static_cast<uint8_t>((wy * (wx * r0[sx + c] + (3 - wx) * r0[sx + 4 + c]) + (3 - wy) * (wx * r1[sx + c] + (3 - wx) * r1[sx + 4 + c]) + 4) / 9);
+    }
+  }
+}
+#endif
+// show, kind: static (no signal) goes only where Settings wants it; a real picture goes everywhere.
+void slot_frame(int n, const uint8_t *bgrx, int w, int h, bool show = true, Pic kind = Pic::Real) {
   const bool wide = n >= 1 && n <= kMaxSlots && g_wide[n].load(std::memory_order_relaxed) && w >= 2 && h >= 8;
   const uint8_t *pic = bgrx;
-  if (wide) {
-    thread_local std::vector<uint8_t> lb;
+  int ph = h;
+  thread_local std::vector<uint8_t> lb;
+  if (wide && (h <= 576 || (w == 960 && h == 720))) {  // (960 x 720: HDZero)
     const size_t row = static_cast<size_t>(w) * 4;
-    lb.assign(row * h, 0);
-    const int ph = (h * 3 / 4) & ~1, y0 = ((h - ph) / 2) & ~1;
-    for (int y = 0; y < ph; y++) {
-      const float fy = (y + 0.5f) * h / ph - 0.5f;
-      const int a = std::clamp(static_cast<int>(fy), 0, h - 2);
-      const int t = static_cast<int>(std::clamp(fy - a, 0.f, 1.f) * 256.f + 0.5f);
-      const uint8_t *r0 = bgrx + row * a, *r1 = r0 + row;
-      uint8_t *d = lb.data() + row * (y0 + y);
-      for (size_t i = 0; i < row; i++) d[i] = static_cast<uint8_t>((r0[i] * (256 - t) + r1[i] * t + 128) >> 8);
-    }
+    ph = (h * 4 / 3 + 1) & ~1;
+    const int y0 = ((ph - h) / 2) & ~1;
+    lb.assign(row * ph, 0);
+    std::memcpy(lb.data() + row * y0, bgrx, row * h);
+    pic = lb.data();
+  } else if (wide) {
+    squeeze_bars(bgrx, w, h, lb);
     pic = lb.data();
   }
-  g_feeds.push(n, pic, w, h);
+  if (show) g_feeds.push(n, pic, w, ph);
+  if (kind != Pic::Static || g_static_rec)
+    g_dvr.frame(n, pic, w, ph, kind == Pic::Static ? arx::Dvr::Kind::Static : kind == Pic::Stray ? arx::Dvr::Kind::Stray : arx::Dvr::Kind::Picture);  // copies the picture; the recorder's own thread encodes it
+  if (!show) return;
   g_live.frame(n, bgrx, w, h, wide);  // the same for the Trackside stream (only when it is on)
 #ifdef _WIN32
-  g_vcam.frame(n, pic, w, h);  // the virtual camera (a copy into shared memory)
+  if (ph != h && (g_vcam.mask() >> n & 1)) {
+    squeeze_bars(bgrx, w, h, lb);
+    pic = lb.data();
+  }
+  if (w == 1440 && h == 1080 && (g_vcam.mask() >> n & 1)) {  // HDZero 1080p30: the cameras carry 960 x 720 at most
+    thread_local std::vector<uint8_t> sm;
+    two_thirds(pic, w, h, sm);
+    g_vcam.frame(n, sm.data(), 960, 720);
+    return;
+  }
+  if (ph == h || (g_vcam.mask() >> n & 1)) g_vcam.frame(n, pic, w, h);  // the virtual camera (a copy into shared memory)
 #endif
 }
 
-// Slot n's picture shape in force: 16:9 when chosen, or (Auto) when its analog camera sends the 16:9 signal.
+// Slot n's picture shape in force: 16:9 when chosen, or (Auto) when its camera sends the 16:9 signal.
 void update_wide(int n) {
   const Slot *s = g_app.slots[n].get();
   bool w = false;
-  if (s && s->kind == kp::Kind::Analog) {
+  if (s) {  // (HDZero says its camera's shape with every status packet)
     if (g_shape[n] == 2) w = true;
-    else if (g_shape[n] == 0 && !ext_video(n) && s->rx.radio && !s->rx.opening) w = jnum(s->rx.status, "wide", -1) == 1;
+    else if (g_shape[n] == 0 && !ext_video(n) && s->rx.radio && !s->rx.opening) {
+      // The camera's signal goes unheard on a weak or lost picture: the shape stays as it was until the picture has
+      // been back (locked) without it for 10 s, or the channel changes. (A change of shape changes the frame's size,
+      // and the recorder starts a new file on that.)
+      static double said_mhz[kMaxSlots + 1] = {};
+      static int64_t heard_ms[kMaxSlots + 1] = {};
+      const double sig = jnum(s->rx.status, "wide", -1);
+      if (sig == 1) said_mhz[n] = s->mhz;
+      else if (sig == 0) said_mhz[n] = 0;
+      if (sig == 1 || !jbool(s->rx.status, "locked")) heard_ms[n] = now_ms();
+      w = said_mhz[n] == s->mhz && now_ms() - heard_ms[n] < 10000;
+      if (!w) said_mhz[n] = 0;
+    }
   }
   if (g_wide[n].exchange(w) != w) KP_LOGI("pilot %d: picture %s", n, w ? "16:9" : "4:3");
 }
 
 // The decoder threads' frame sink for slot n: RGBA -> BGRX into the feed store.
+void take_frame(const std::shared_ptr<std::atomic<int>> &to, const kp::Frame &f, Pic kind) {
+  const int n = to->load();
+  if (n < 1 || parked(n) || ext_video(n)) return;  // a warm spare: nobody watches it; or video from a USB device
+  thread_local std::vector<uint8_t> bgrx;
+  const size_t px = static_cast<size_t>(f.width) * f.height;
+  bgrx.resize(px * 4);
+  const uint8_t *s = f.data;
+  uint8_t *d = bgrx.data();
+  for (size_t i = 0; i < px; i++, s += 4, d += 4) {
+    d[0] = s[2];
+    d[1] = s[1];
+    d[2] = s[0];
+    d[3] = 0;
+  }
+  const bool show = g_static_show && g_feeds.node_clients(n) == 0;  // (a race PC takes any picture from a feed node as a good one)
+  if (kind == Pic::Real) slot_frame(n, bgrx.data(), f.width, f.height);
+  else if (kind == Pic::Static) slot_frame(n, bgrx.data(), f.width, f.height, show, kind);
+  else slot_frame(n, bgrx.data(), f.width, f.height, !show, kind);  // where no static goes, better than nothing
+}
 kp::FrameSink frame_sink(std::shared_ptr<std::atomic<int>> to) {
-  return [to](const kp::Frame &f) {
-    const int n = to->load();
-    if (n < 1 || parked(n) || ext_video(n)) return;  // a warm spare: nobody watches it; or video from a USB device
-    thread_local std::vector<uint8_t> bgrx;
-    const size_t px = static_cast<size_t>(f.width) * f.height;
-    bgrx.resize(px * 4);
-    const uint8_t *s = f.data;
-    uint8_t *d = bgrx.data();
-    for (size_t i = 0; i < px; i++, s += 4, d += 4) {
-      d[0] = s[2];
-      d[1] = s[1];
-      d[2] = s[0];
-      d[3] = 0;
-    }
-    slot_frame(n, bgrx.data(), f.width, f.height);
-  };
+  return [to](const kp::Frame &f) { take_frame(to, f, Pic::Real); };
+}
+kp::Radio::StaticSink static_sink(std::shared_ptr<std::atomic<int>> to) {
+  return [to](const kp::Frame &f, bool picture) { take_frame(to, f, picture ? Pic::Stray : Pic::Static); };
 }
 
 // The decoder threads' line sink for slot n: each line straight to the low latency window when it shows slot n.
@@ -1336,6 +1497,7 @@ std::string ips_json() {  // this PC's network addresses (the feed node page sho
 void node_apply() {
   arx::node_beacon(g_settings.node_mode, g_feeds.port(), g_settings.node_name.empty() ? host_name() : g_settings.node_name);
   arx::node_listen(!g_settings.node_mode);  // a race PC listens for feed nodes
+  dvr_apply();
   KP_LOGI("feed node mode %s", g_settings.node_mode ? "on" : "off");
 }
 
@@ -1370,7 +1532,12 @@ void refresh_adapters() {
     // ask each USB 2 adapter to switch to USB 3 once per port (a port without USB 3 lines never will, and
     // this runs every 5 s); `tried` lives on this worker thread's side only
     static std::set<std::string> tried;
+    // adapters Windows has given its own Wi-Fi driver (Windows Update): they list at USB 2 and cannot be opened,
+    // so the USB 3 switch is not tried on them; the UI says what to do instead
+    auto problems = g_app.sim ? std::vector<arx::DriverProblem>{} : arx::adapter_driver_problems();
     const auto now_list = arx::list_adapters();
+    if (g_app.sim && std::getenv("ARX_SIM_WRONG_DRIVER") && !now_list.empty())  // try the warning in the simulator
+      problems.push_back({"Realtek 8812BU Wireless LAN 802.11ac USB NIC", "oem106.inf", "RtlWlanu", now_list[0].port});
     const size_t before = now_list.size();
     // a port whose adapter is gone is asked again next time: a replug brings the adapter back at USB 2
     for (auto it = tried.begin(); it != tried.end();)
@@ -1380,6 +1547,7 @@ void refresh_adapters() {
     for (const auto &a : now_list) {
       // speed unknown (Apple silicon): ask anyway; the switch checks the chip's own mode and leaves USB 3 alone
       if ((a.superspeed && a.speed_known) || tried.count(a.id())) continue;
+      if (std::any_of(problems.begin(), problems.end(), [&](const arx::DriverProblem &p) { return p.port == a.port; })) continue;
       tried.insert(a.id());
       std::string detail;
       auto r = wsdr::request_usb3(wsdr::kPid8812bu, a.bus, a.port, &detail);
@@ -1410,15 +1578,16 @@ void refresh_adapters() {
     {
       std::lock_guard<std::mutex> l(g_app.adapters_m);
       g_app.adapters_new = std::move(list);
+      g_app.driver_problems_new = std::move(problems);
       g_app.adapters_log = log;
     }
     PostMessage(g_engine, WM_APP_ADAPTERS, 0, 0);
   });
 }
 
-void start_open(Rx &rx, const arx::AdapterInfo &a, kp::FrameSink sink, int which, kp::LineSink lines = {}) {
+void start_open(Rx &rx, const arx::AdapterInfo &a, kp::FrameSink sink, int which, kp::LineSink lines = {}, kp::Radio::StaticSink statics = {}) {
   if (rx.opener.joinable()) rx.opener.join();
-  rx.radio = std::make_unique<kp::Radio>(std::move(sink), std::move(lines));
+  rx.radio = std::make_unique<kp::Radio>(std::move(sink), std::move(lines), std::move(statics));
   rx.radio->set_tag(which ? "slot " + std::to_string(which) : "scanner");  // its threads' names (the CPU readout)
   rx.adapter = a.id();
   rx.error.clear();
@@ -1478,6 +1647,7 @@ bool warm_into(int i) {
   const std::string name = cur ? cur->name : "", channel = cur ? cur->channel : "";
   const double mhz = cur ? cur->mhz : 0;
   const int64_t pid = cur ? cur->pilot_id : 0;
+  const kp::Kind kind = cur ? cur->kind : kp::Kind::Analog;
   swap_slots(i, j);
   if (pilot) {
     Slot &s = *g_app.slots[i];
@@ -1485,8 +1655,9 @@ bool warm_into(int i) {
     g_parked[j] = true;
     s.name = name;
     s.pilot_id = pid;
-    if (mhz > 0 && mhz != s.mhz) {
-      s.mhz = mhz;
+    if ((mhz > 0 && mhz != s.mhz) || kind != s.kind) {  // the pilot's channel and video system, not the spare's
+      if (mhz > 0) s.mhz = mhz;
+      s.kind = kind;
       tune_slot(i);
     }
     s.channel = channel_name(s.mhz, channel);
@@ -1560,7 +1731,7 @@ void assign_adapters() {
       if (!a || adapters_in_use().count(a->id())) continue;
       KP_LOGI("pilot %d (%s): its chosen adapter %s", i, s->name.c_str(), adapter_label(a->id()).c_str());
       s->sink->store(i);
-      start_open(s->rx, *a, frame_sink(s->sink), i, line_sink(s->sink));
+      start_open(s->rx, *a, frame_sink(s->sink), i, line_sink(s->sink), static_sink(s->sink));
       continue;
     }
     // a pilot outranks the scanner: take its adapter if nothing else is free
@@ -1573,7 +1744,7 @@ void assign_adapters() {
     if (!a) continue;
     KP_LOGI("pilot %d (%s): adapter %s", i, s->name.c_str(), a->id().c_str());
     s->sink->store(i);
-    start_open(s->rx, *a, frame_sink(s->sink), i, line_sink(s->sink));
+    start_open(s->rx, *a, frame_sink(s->sink), i, line_sink(s->sink), static_sink(s->sink));
   }
   // then warm spares: parked slots without a radio, and new parked slots for adapters nobody has, while the
   // scanner is not after one
@@ -1592,7 +1763,7 @@ void assign_adapters() {
     if (!parked(i) || s->rx.opening || s->rx.radio || t < s->rx.retry_ms) continue;
     KP_LOGI("slot %d: spare, warming adapter %s", i, a->id().c_str());
     s->sink->store(i);
-    start_open(s->rx, *a, frame_sink(s->sink), i, line_sink(s->sink));
+    start_open(s->rx, *a, frame_sink(s->sink), i, line_sink(s->sink), static_sink(s->sink));
   }
 }
 
@@ -1794,13 +1965,18 @@ void poll_status() {
     refresh_adapters();  // no-op while one is still running
   }
   wsdr::set_usb3_recovery(g_settings.usb3_recovery);  // read by each receiver at its next stream start
+  g_static_show = g_settings.show_static;
+  g_static_rec = (g_settings.dvr_nosignal || g_settings.dvr_hold_s > 0) && g_settings.dvr_on && !g_settings.node_mode;
   for (int i = 1; i <= kMaxSlots; i++) {
     Slot *s = g_app.slots[i].get();
+    if (!s) g_dvr.set_fill(i, false);
     if (!s) continue;
     if (s->rx.radio && !s->rx.opening) {
       s->rx.status = s->rx.radio->status_json();
       s->rx.radio->set_hd(g_settings.hd);  // HD picture (a radio can move between slots: set every tick)
       s->rx.radio->set_sharp_osd(g_settings.sharp_osd);
+      s->rx.radio->set_hdz_clean(g_settings.hdz_clean);
+      s->rx.radio->set_static(g_static_show || g_static_rec, g_static_show);
       // the adapter went away (unplugged): give it up and look again
       const std::string st = jstr(s->rx.status, "rx_state");
       if (st == "lost" || st == "error") {
@@ -1812,6 +1988,10 @@ void poll_status() {
     }
     update_wide(i);
     publish_info(i);
+    {  // Settings -> Recording -> Record no signal: a slot whose receiver is there but has no picture
+      const std::string st = slot_state(*s);
+      g_dvr.set_fill(i, g_static_rec && g_settings.dvr_nosignal && active(i) && (st == "no_signal" || st == "locked" || st.rfind("usb_wait", 0) == 0 || st == "usb_live" || st == "net_wait" || st == "net_live"));
+    }
   }
   if (g_app.scanner.radio && !g_app.scanner.opening) {
     g_app.scanner.status = g_app.scanner.radio->status_json();
@@ -2263,6 +2443,7 @@ std::string state_json() {
     << ",\"sim\":" << (g_app.sim ? "true" : "false") << ",\"port\":" << g_feeds.port()
     << ",\"lan\":" << (g_app.lan ? "true" : "false") << ",\"feed_error\":" << q(g_app.feed_error)
     << ",\"host\":" << q(g_settings.node_name.empty() ? host_name() : g_settings.node_name) << ",\"ips\":[" << ips_json() << "]"
+    << ",\"dvr\":" << g_dvr.brief_json()
     << ",\"usb_busy\":" << (g_app.usb_busy ? "true" : "false") << ",\"adapters\":[";
   for (size_t k = 0; k < g_app.adapters.size(); k++) {
     const auto &a = g_app.adapters[k];
@@ -2274,7 +2455,16 @@ std::string state_json() {
       if (active(i) && g_pin[i] == a.id() && user != "pilot " + std::to_string(i)) user += " (chosen by pilot " + std::to_string(i) + ")";
     o << (k ? "," : "") << "{\"id\":" << q(a.id()) << ",\"name\":" << q(a.name)
       << ",\"label\":" << q(g_adapter_names.count(a.id()) ? g_adapter_names[a.id()] : std::string())
-      << ",\"usb3\":" << (a.superspeed ? "true" : "false") << ",\"user\":" << q(user) << "}";
+      << ",\"usb3\":" << (a.superspeed ? "true" : "false") << ",\"user\":" << q(user);
+    for (const auto &p : g_app.driver_problems)  // on Windows' Wi-Fi driver: the package to remove
+      if (p.port == a.port) { o << ",\"driver\":" << q(p.inf.empty() ? p.service : p.inf); break; }
+    o << "}";
+  }
+  o << "],\"driver_problems\":[";
+  for (size_t k = 0; k < g_app.driver_problems.size(); k++) {
+    const auto &p = g_app.driver_problems[k];
+    o << (k ? "," : "") << "{\"name\":" << q(p.name) << ",\"inf\":" << q(p.inf) << ",\"service\":" << q(p.service)
+      << ",\"port\":" << q(p.port) << "}";
   }
   o << "],\"slots\":[";
   for (int i = 1; i <= kMaxSlots; i++) {
@@ -2403,6 +2593,25 @@ bool serve_file(const std::string &rel, std::string &type, std::string &out) {
   return true;
 }
 
+// ---------------------------------------------------------------- the DVR (src/dvr): settings, folder, API
+std::filesystem::path dvr_folder() {
+  if (!g_settings.dvr_dir.empty()) return std::filesystem::path(widen(g_settings.dvr_dir));
+  if (g_app.sim) return std::filesystem::path(exe_dir()) / L"dvr";  // the simulator keeps out of Videos
+#ifdef _WIN32
+  PWSTR v = nullptr;
+  std::filesystem::path p;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Videos, 0, nullptr, &v)) && v) p = std::filesystem::path(v) / (kRx ? L"Play RX" : L"Play League");
+  else p = data_dir() / L"DVR";
+  CoTaskMemFree(v);
+  return p;
+#else
+#ifdef __APPLE__
+  return std::filesystem::path(home_dir()) / "Movies" / (kRx ? "Play RX" : "Play League");  // the Mac's Movies folder
+#else
+  return std::filesystem::path(home_dir()) / "Videos" / (kRx ? "play-rx" : "play-league");  // ~/Videos/play-league
+#endif
+#endif
+}
 void vcam_apply() {  // only the cameras switched on are listed in other programs
 #ifdef _WIN32
   const uint32_t m = static_cast<uint32_t>(g_settings.vcam_mask);
@@ -2417,7 +2626,96 @@ void vcam_apply() {  // only the cameras switched on are listed in other program
 void live_apply() {
   g_live.configure(g_settings.ts_on, g_settings.ts_host, g_settings.ts_port, g_settings.ts_fps, g_settings.ts_kbps, g_settings.ts_bars);
 }
+void dvr_apply() {
+  const double mbps = dvr_quality_mbps(g_settings.dvr_quality);  // 0 = custom
+  g_dvr.set_hold(g_settings.dvr_hold_s);
+  g_dvr.configure(dvr_folder(), g_settings.dvr_max_gb, g_settings.dvr_on && !g_settings.node_mode,  // a feed node records nothing (the race PC does)
+                  mbps > 0 ? mbps : g_settings.dvr_mbps, mbps > 0);
+  KP_LOGI("dvr: %s, %s, limit %.0f GB, %s %.1f Mbit/s", g_settings.dvr_on ? "recording" : "off", narrow(dvr_folder().wstring()).c_str(), g_settings.dvr_max_gb,
+          g_settings.dvr_quality.c_str(), mbps > 0 ? mbps : g_settings.dvr_mbps);
+}
+// Pick a folder (the Windows folder dialog, on a thread of its own: COM single-threaded there)
+#ifndef _WIN32
+// macOS: Finder's folder chooser through AppleScript (runs on its own, so no Cocoa main-thread juggling here)
+std::string pick_folder(const std::string &start) {
+#ifdef __linux__
+  (void)start;
+  return {};  // headless: no folder dialog
+#endif
+  std::string esc;
+  for (char c : start) esc += c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
+  std::string script = "POSIX path of (choose folder with prompt \"Where should recordings go?\"";
+  if (!start.empty()) script += " default location (POSIX file \"" + esc + "\")";
+  script += ")";
+  std::string cmd = "/usr/bin/osascript -e '";
+  for (char c : script) cmd += c == '\'' ? std::string("'\\''") : std::string(1, c);
+  cmd += "' 2>/dev/null";
+  std::string picked;
+  if (FILE *p = popen(cmd.c_str(), "r")) {
+    char b[1024];
+    while (fgets(b, sizeof b, p)) picked += b;
+    pclose(p);
+  }
+  while (!picked.empty() && (picked.back() == '\n' || picked.back() == '\r')) picked.pop_back();
+  if (picked.size() > 1 && picked.back() == '/') picked.pop_back();
+  return picked;
+}
+#else
+std::string pick_folder(const std::string &start) {
+  std::string picked;
+  std::thread t([&] {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    IFileOpenDialog *d = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) {
+      DWORD o = 0;
+      d->GetOptions(&o);
+      d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+      d->SetTitle(L"Where should recordings go?");
+      IShellItem *si = nullptr;
+      if (!start.empty() && SUCCEEDED(SHCreateItemFromParsingName(widen(start).c_str(), nullptr, IID_PPV_ARGS(&si)))) {
+        d->SetFolder(si);
+        si->Release();
+      }
+      if (SUCCEEDED(d->Show(nullptr))) {
+        IShellItem *r = nullptr;
+        if (SUCCEEDED(d->GetResult(&r))) {
+          PWSTR p = nullptr;
+          if (SUCCEEDED(r->GetDisplayName(SIGDN_FILESYSPATH, &p)) && p) picked = narrow(p), CoTaskMemFree(p);
+          r->Release();
+        }
+      }
+      d->Release();
+    }
+    CoUninitialize();
+  });
+  t.join();
+  return picked;
+}
+#endif
 
+bool dvr_api(bool get, bool post, const std::string &path, const std::string &query, const std::string &body, std::string &status,
+             std::string &out) {
+  (void)query;
+  if (get && path == "/api/dvr") {
+    out = g_dvr.status_json();
+    return true;
+  }
+  if (post && path == "/api/dvr/open") {  // show the folder in Explorer (on the PC the app runs on)
+    std::error_code ec;
+    std::filesystem::create_directories(dvr_folder(), ec);
+    ShellExecuteW(nullptr, L"open", dvr_folder().wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    out = "{\"ok\":true}";
+    return true;
+  }
+  if (post && path == "/api/dvr/pick") {
+    const std::string p = pick_folder(narrow(dvr_folder().wstring()));
+    out = p.empty() ? "{\"cancelled\":true}" : "{\"dir\":" + q(p) + "}";
+    return true;
+  }
+  status = "404 Not Found";
+  out = "{\"error\":\"Unknown\"}";
+  return true;
+}
 
 
 bool api(const std::string &method, const std::string &full, const std::string &body, std::string &status,
@@ -2447,6 +2745,7 @@ bool api(const std::string &method, const std::string &full, const std::string &
   [[maybe_unused]] auto starts = [&](const char *p) { return path.compare(0, std::strlen(p), p) == 0; };
 
   // ---- pages and design system (web\)
+  if (starts("/api/dvr")) return dvr_api(get, post, path, query, body, status, out);
   if (get && (path == "/" || path == "/index.html")) return serve_file("index.html", type, out);
   if (get && slot_of("/pilot/")) return serve_file("pilot.html", type, out);  // OBS: one pilot's video
   if (get && path.compare(0, 4, "/ui/") == 0) {
@@ -2719,6 +3018,16 @@ LRESULT CALLBACK engine_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       std::lock_guard<std::mutex> l(g_app.adapters_m);
       g_app.adapters = g_app.adapters_new;
       log.swap(g_app.adapters_log);
+      std::string was, now;
+      for (const auto &p : g_app.driver_problems) was += p.port + p.inf + p.service + ";";
+      for (const auto &p : g_app.driver_problems_new) now += p.port + p.inf + p.service + ";";
+      if (now != was)  // said once, when it starts and when it is fixed
+        for (const auto &p : g_app.driver_problems_new)
+          KP_LOGW("adapters: port %s \"%s\" is on the %s driver (%s), not WinUSB: Windows Update replaced it. "
+                  "Remove %s and run Set up adapters", p.port.c_str(), p.name.c_str(),
+                  p.service.empty() ? "no" : p.service.c_str(), p.inf.c_str(), p.inf.c_str());
+      if (now != was && now.empty()) KP_LOGI("adapters: every adapter is on WinUSB again");
+      g_app.driver_problems = g_app.driver_problems_new;
     }
     for (const auto &a : g_app.adapters) ids_after += a.id() + (a.superspeed ? "/3 " : "/2 ");
     std::istringstream ls(log);
@@ -2842,9 +3151,7 @@ int main(int argc_in, char **argv_in) {
     else if (a == L"--lan") g_app.lan = true;
     else if (a == L"--devtools") g_app.devtools = true;
     else if (a == L"-v") kp::set_log_debug(true);
-#ifdef __linux__
     else if (a == L"--headless") g_app.force_headless = true;
-#endif
   }
 #ifdef __linux__
   {  // the window on a desktop (a display to show it on); headless on a Pi, as the service, over SSH, or when asked
@@ -2969,9 +3276,11 @@ int main(int argc_in, char **argv_in) {
   engine_loop.start();
 #endif
 
+  dvr_apply();
   live_apply();
   g_feeds.set_handler(api);
   g_feeds.set_broadcast(g_settings.obs_sources);
+  g_feeds.set_sharp(g_settings.sharp_feeds);
   // feed node: each slot's gate levels and status for a race PC streaming it (/node/stream/N)
   g_feeds.set_node(
       [](int slot, double &cursor, std::vector<uint8_t> &out) {
@@ -3023,6 +3332,13 @@ int main(int argc_in, char **argv_in) {
 #if !defined(__linux__) || defined(ARX_LINUX_WINDOW)
 #ifdef __linux__
   else
+#endif
+#ifdef _WIN32
+  if (g_app.force_headless) {  // --headless: no window (tests); the engine window's messages still run, until the program is ended
+    KP_LOGI("%s %s running headless: http://localhost:%d/", kProduct, kVersion, g_app.port);
+    MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) TranslateMessage(&m), DispatchMessageW(&m);
+  } else
 #endif
   try {
     webview::webview w(g_app.devtools, nullptr);
@@ -3131,6 +3447,7 @@ int main(int argc_in, char **argv_in) {
 #ifdef _WIN32
   g_vcam.stop();
 #endif
+  g_dvr.stop();  // finishes the open recordings
   g_feeds.stop();
   return rc;
 }

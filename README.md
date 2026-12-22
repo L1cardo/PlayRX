@@ -32,6 +32,11 @@ Built on [kepyur](https://github.com/gilankpam/kepyur), which does the radio and
   Windows from a USB video receiver / capture card.
 - **OBS:** a Browser Source URL per feed (`/pilot/N`, 4:3 at 1440 × 1080), raw MJPEG (`/feed/N.mjpg`) and
   snapshots, with copy buttons and previews.
+- **Recording:** **Record** on the Live page saves every feed as H.264 MP4 files (5 minutes each, a folder per day)
+  until you press it again; nothing is recorded before you press it. Settings → Recording has the folder (by default
+  Play RX in your Videos folder), quality, disk limit (100 GB: the oldest recordings are deleted first), how long to
+  wait for a feed that is lost (then its clip is saved, and a new one starts by itself when it is back), and whether to record a feed with no signal. On Linux it needs `ffmpeg`, which the
+  installer adds.
 - **Video out:** each feed to FPV Trackside as an RTMP stream (Windows and macOS), and each feed as a Windows
   camera ("Play RX Pilot 1" …) for Discord, Zoom, OBS, Trackside and so on (Windows).
 - **Adapters & scan:** which adapter feeds which slot, names for adapters, and a scan of the band for transmitters.
@@ -40,11 +45,10 @@ Built on [kepyur](https://github.com/gilankpam/kepyur), which does the radio and
 - The same UI works in any browser at `http://localhost:8090/`; turn on network access in Settings for tablets
   and other computers (on Linux it is always on).
 
-Play RX shows live video only: it does not record.
-
 | | Windows | macOS | Linux |
 |---|---|---|---|
 | Live view, OBS sources, feed node | ✓ | ✓ | ✓ (in the browser) |
+| Recording | ✓ | ✓ (new, not tested yet) | ✓ (new, not tested yet) |
 | Low latency mode | ✓ | – | – |
 | FPV Trackside (RTMP) | ✓ | ✓ (new, little tested) | – |
 | Webcams for other programs | ✓ | – | – |
@@ -89,10 +93,88 @@ Windows 10 or 11, 64-bit, with the Microsoft Edge WebView2 Runtime (part of Wind
    driver. The installer sets that up for every RTL8812BU plugged in. A new adapter later: Start menu →
    **Play RX - Set up adapters**. (By hand instead: [Zadig](https://zadig.akeo.ie/) → Options → List All Devices,
    pick the adapter, WinUSB, Replace Driver.) An adapter set to WinUSB no longer works as a Wi-Fi card until its
-   vendor driver is reinstalled in Device Manager.
-4. Start Play RX, add a feed per transmitter on the **Feeds** page, and the pictures appear on **Live**.
+   vendor driver is reinstalled in Device Manager. If an adapter stops working after a Windows update, see
+   [below](#adapter-stopped-working-after-a-windows-update).
+4. Start Play RX. The first time, a short guided setup checks the adapter and helps you get a picture (Settings →
+   **Guided setup** opens it again). Then add a feed per transmitter on the **Feeds** page, and the pictures appear on **Live**.
 
 Settings, feeds and adapter names are kept in `%APPDATA%\Play RX`. Uninstalling leaves them.
+
+## Adapter stopped working after a Windows update
+
+Windows Update can quietly install Realtek's own Wi-Fi driver on the adapters, which Windows then prefers
+over WinUSB. The adapter shows **USB 2 · too slow** or **Wrong driver**, gives no picture, and may seem to
+keep resetting. The PC's own Wi-Fi uses a different driver and is not affected by these steps.
+
+The same steps are in the app, on the **Adapters & scan** page, with this PC's own driver file filled in when
+Play RX has found it (a red banner says so).
+
+1. **Check which driver each adapter has.** Plug the adapters in, open **Terminal** (right-click the Start
+   button) and run:
+
+   ```powershell
+   Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceID -match 'VID_0BDA&PID_B812|VID_2357&PID_0115' | Format-List DeviceName, DriverProviderName, DriverVersion, InfName
+   ```
+
+   | | Good (receiver) | Bad (Wi-Fi) |
+   |---|---|---|
+   | `DriverProviderName` | `libwdi` | anything else, usually Realtek |
+   | `DriverVersion` | `6.1.7600.16385` | any other, for example `1030.52.1216.2025` |
+
+   `InfName` is the driver's file. Every adapter good? Then the driver is not the problem: try another USB 3 port.
+
+   Without Terminal: in **Device Manager** a good adapter is under **Universal Serial Bus devices**, a bad one
+   under **Network adapters**, as *Realtek 8812BU Wireless LAN 802.11ac USB NIC* or *TP-Link Wireless MU-MIMO USB
+   Adapter*. Right-click it → Properties → **Driver** tab shows its provider and version.
+
+2. **Find the driver file.** In the same window:
+
+   ```powershell
+   pnputil /enum-drivers | Select-String -Context 1,5 'netrtwlanu'
+   ```
+
+   ```text
+     Published Name:     oemNN.inf          ← the file to remove
+   > Original Name:      netrtwlanu.inf     ← Realtek's Wi-Fi driver
+     Provider Name:      Realtek ...
+     Driver Version:     (date) 1030.x
+   ```
+
+   **NN is different on every PC**, and can change: use the number you see now, never one from someone else's PC,
+   a screenshot or last time. Nothing printed: Windows has no such file to remove, so go straight to step 5.
+
+   **Never delete** a file whose Original Name is `rtl8812bu_winusb.inf` or `802.11ac_nic.inf` (provider
+   libwdi): those are the receiver drivers.
+
+3. **Make sure only the adapters use it** (a few laptops have a USB Realtek Wi-Fi chip inside), with your own
+   number in place of NN:
+
+   ```powershell
+   Get-CimInstance Win32_PnPSignedDriver | Where-Object InfName -eq 'oemNN.inf' | Format-List DeviceName, DeviceID
+   ```
+
+   Every `DeviceID` listed should contain `VID_0BDA&PID_B812` or `VID_2357&PID_0115`. Nothing listed is fine
+   too. Anything else: stop, don't delete it.
+
+4. **Remove it.** Open **Terminal (Admin)** (right-click the Start button), paste this with your own number,
+   close Play RX, then press Enter:
+
+   ```powershell
+   pnputil /delete-driver oemNN.inf /uninstall /force
+   ```
+
+   It should say the driver package was deleted.
+
+5. **Put the receiver driver back.** With Play RX closed and every adapter plugged in, run
+   **Play RX - Set up adapters** from the Start menu. Then unplug the adapters, plug them back in and start
+   Play RX.
+
+6. **Check again.** Run the command from step 1: every adapter should now say `libwdi` and `6.1.7600.16385`.
+
+**Stop it coming back** (Windows Pro): run `gpedit.msc` → Computer Configuration → Administrative Templates →
+Windows Components → Windows Update → Manage updates offered from Windows Update → **Do not include drivers
+with Windows Updates** → Enabled. This also stops other driver updates through Windows Update; it's your
+choice. Windows Home has no such setting: repeat the steps if it happens again.
 
 ## Build from source (Windows)
 

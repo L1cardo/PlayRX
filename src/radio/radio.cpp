@@ -68,7 +68,8 @@ std::vector<double> scan_plan() {
 }
 }  // namespace
 
-Radio::Radio(FrameSink frames, LineSink lines) : _frames(std::move(frames)), _lines(std::move(lines)) {}
+Radio::Radio(FrameSink frames, LineSink lines, StaticSink statics)
+    : _frames(std::move(frames)), _lines(std::move(lines)), _statics(std::move(statics)) {}
 
 Radio::~Radio() { close(); }
 
@@ -129,6 +130,7 @@ void Radio::open(int bus, const std::string &port) {
   _dropped = 0;
   _stop = false;
   _rx = std::move(rx);
+  _comb.forget();  // (no DSP thread yet) another adapter may be here now: its antennas' time offset is its own
   _ddropped = 0;
   _dsp = std::thread([this] { dsp_loop(); });
   kp::set_thread_hook(decoder_thread);  // two-core decoding: the second decoding thread raised like this one; names
@@ -214,18 +216,6 @@ static double offset_centre(double hz, double fs) {
   return best;
 }
 
-// HDZero's narrow band (Radio::_hnarrow): a centre on the 5 MHz grid with the carrier 7.7-10.6 MHz beside it, the
-// nearest: the signal (+-7.4 MHz) clear of the centre's notch and inside the 40 MHz.
-static double narrow_centre(double hz) {
-  const double c0 = std::round(hz / 5e6) * 5e6;
-  double best = 0, err = 1e18;
-  for (int k = -3; k <= 3; k++) {
-    const double c = c0 + k * 5e6, d = std::fabs(hz - c);
-    if (d >= 7.7e6 && d <= 10.6e6 && d < err) err = d, best = c;
-  }
-  return best;
-}
-
 bool Radio::set_offset_tuning(bool on) {
   std::lock_guard<std::mutex> l(_m);
   if (_offset == on) return false;
@@ -238,12 +228,10 @@ void Radio::tune(double hz, int rate_sel, bool watching, bool hdz) {
   s.freq = hz;
   {
     std::lock_guard<std::mutex> l(_m);
-    // HDZero fills 23.4 MHz of the 40: it stays in the middle (its decoder takes the chip's small DC offset)
-    s.centre = watching && _offset && !hdz ? offset_centre(hz, wsdr::Receiver::rate_of(rate_sel))
-               : watching && hdz && _hnarrow_tune ? narrow_centre(hz)
-                                                  : 0;
+    // HDZero fills 23.4 MHz of the 40: it stays in the middle (its decoder takes the chip's DC filter out)
+    s.centre = watching && _offset && !hdz ? offset_centre(hz, wsdr::Receiver::rate_of(rate_sel)) : 0;
   }
-  if (s.centre > 0) KP_LOGI("radio: hardware centre %.0f MHz (%s %+.1f MHz beside it, off the DC point)", s.centre / 1e6, hdz ? "HDZero narrow" : "pilot", (hz - s.centre) / 1e6);
+  if (s.centre > 0) KP_LOGI("radio: hardware centre %.0f MHz (pilot %+.1f MHz beside it, off the DC point)", s.centre / 1e6, (hz - s.centre) / 1e6);
   s.rate_sel = rate_sel;
   s.wide = true;
   s.allow_gapped = rate_sel == 0;  // 80 MS/s only gapped (timing only: a wide view of several channels)
@@ -489,9 +477,12 @@ void Radio::handle_watch(Bank &b) {
     if (_lines) o.lines = [this](const Line &l) {  // stamped with when its samples came in from USB
       Line c = l;
       c.t_s = _dec_t;
-      _lines(c);
+      if (_snow.shown() || !_static_lines.load(std::memory_order_relaxed)) _lines(c);
     };
-    _fe = std::make_shared<FrontEnd>(b.fs, b.shift_hz, _frames, o);
+    _fe = std::make_shared<FrontEnd>(b.fs, b.shift_hz, [this](const Frame &f) {
+      if (_snow.picture()) _frames(f);
+      else if (_statics) _statics(f, true);
+    }, o);
     _fe_fs = b.fs;
     _fe_shift = b.shift_hz;
   } else if (b.gen != _fe_gen) {
@@ -512,11 +503,16 @@ void Radio::handle_watch(Bank &b) {
   unpack_b(b, _iqb);  // always: cheap
   measure(b);
   record_bank(b);  // both paths as they came in
-  if (comb != _combine_was) {
-    _comb.reset();
+  if (comb != _combine_was || b.fs != _comb_fs) {
+    _comb.reset(b.fs);
+    if (comb != _combine_was) KP_LOGI("radio: video antennas %s", comb ? "A + B combined" : "A only");
     _combine_was = comb;
-    KP_LOGI("radio: video antennas %s", comb ? "A + B combined" : "A only");
+    _comb_fs = b.fs;
+  } else if (b.seq != _comb_seq + 1 || b.gen != _comb_gen) {
+    _comb.cut();
   }
+  _comb_seq = b.seq;
+  _comb_gen = b.gen;
   if (comb) _comb.process(_iq.data(), _iqb.data(), std::min(_iq.size(), _iqb.size()));
   const int64_t tnow = now_ms();
   if (tnow - _comb_t0_ms >= 1000) {
@@ -524,6 +520,10 @@ void Radio::handle_watch(Bank &b) {
     ComboStatus cs;
     cs.on = comb;
     if (comb) cs.s = _comb.take_stats();
+    if (comb && cs.s.lag_measured && (cs.s.lag != _comb_lag || !_comb_lag_said)) {
+      _comb_lag = cs.s.lag, _comb_lag_said = true;
+      KP_LOGI("radio: antenna B is %+d samples ahead of A at %.0f MS/s%s", _comb_lag, b.fs / 1e6, _comb_lag ? ": lined up" : "");
+    }
     std::lock_guard<std::mutex> l(_m);
     _comb_status = cs;
   }
@@ -829,6 +829,13 @@ void Radio::decode_loop() {
     cur->set_async_frames(_lowlat.load(std::memory_order_relaxed) || kp::two_core_decode_on());
     _dec_t = blk.t_s;
     cur->decode(blk.d.data(), blk.d.size(), blk.bad.size() == blk.d.size() ? blk.bad.data() : nullptr);
+    if (_static.load(std::memory_order_relaxed) && _statics) {
+      _snow.update(cur->stats(), blk.d.size(), cur->fs_demod());
+      _snow.feed(blk.d.data(), blk.d.size(), cur->fs_demod(), blk.t_s, [this](const Frame &f) { _statics(f, false); },
+                 _static_lines.load(std::memory_order_relaxed) ? &_lines : nullptr);
+    } else {
+      _snow.reset();
+    }
     busy += std::chrono::duration<double>(std::chrono::steady_clock::now() - ta).count();
     {
       std::lock_guard<std::mutex> l(_dqm);
@@ -995,7 +1002,8 @@ std::string Radio::status_json() {
     const auto &d = _comb_status.s;
     o << ",\"antennas\":{\"combine\":" << (_comb_status.on ? "true" : "false") << ",\"snr_a\":" << d.snr_a_db
       << ",\"snr_b\":" << d.snr_b_db << ",\"snr_c\":" << d.snr_c_db << ",\"b_share\":" << d.b_share
-      << ",\"a_fade\":" << d.a_fade << ",\"rescued\":" << d.rescued << ",\"coherence\":" << d.coherence << "}";
+      << ",\"a_fade\":" << d.a_fade << ",\"rescued\":" << d.rescued << ",\"coherence\":" << d.coherence
+      << ",\"lag\":" << d.lag << ",\"lag_measured\":" << (d.lag_measured ? "true" : "false") << "}";
   }
   o << ",\"pilots\":[";
   const int64_t t = now_ms();

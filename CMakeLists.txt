@@ -92,11 +92,12 @@ set(SIM_SOURCES src/sim/sim_receiver.cpp src/sim/sim_adapters.cpp)
 
 # ---------------------------------------------------------------------------------------------------- Windows
 if(WIN32)
-  set(APP_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp
+  set(APP_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/radio/hdz_repair.cpp src/platform/perf.cpp src/radio/combine.cpp
+                 src/dvr/dvr.cpp src/dvr/h264_file.cpp
                  src/feeds/feed_server.cpp src/timing/timing.cpp src/platform/win_libusb_env.cpp src/stream/live_out.cpp
                  src/stream/rtmp.cpp src/stream/live_encoder_win.cpp src/vcam/vcam_writer.cpp src/lowlat/lowlat_win.cpp src/capture/capture_win.cpp
                  src/capture/net_feed.cpp)
-  set(APP_INCLUDES src/capture src/vcam src/lowlat src/stream src/platform src/radio src/feeds src/sim src/timing)
+  set(APP_INCLUDES src/capture src/vcam src/lowlat src/stream src/platform src/radio src/feeds src/sim src/timing src/dvr)
   # the window: WebView2 through webview (header-only, MSYS2 mingw-w64-ucrt-x86_64-webview)
   set(APP_LIBS kepyur_dsp hdz_dsp wsdrcore user32 shell32 ws2_32 windowscodecs ole32 oleaut32 advapi32 shlwapi version bcrypt winmm
                mf mfplat mfreadwrite mfuuid uuid strmiids d3d11 dxgi setupapi cfgmgr32 powrprof)
@@ -133,13 +134,14 @@ if(WIN32)
 elseif(APPLE)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
-  set(MAC_COMMON src/app/main.cpp src/platform/perf.cpp src/app/mac_window.mm src/radio/radio.cpp src/radio/radio_hdz.cpp src/radio/combine.cpp
+  set(MAC_COMMON src/app/main.cpp src/platform/perf.cpp src/app/mac_window.mm src/radio/radio.cpp src/radio/radio_hdz.cpp src/radio/hdz_repair.cpp src/radio/combine.cpp
+                 src/dvr/dvr.cpp src/dvr/h264_file_mac.mm
                  src/feeds/feed_server.cpp src/timing/timing.cpp src/stream/live_out.cpp src/stream/rtmp.cpp
                  src/stream/live_encoder_mac.mm src/capture/capture_stub.cpp src/capture/net_feed.cpp)
-  set(MAC_INCLUDES src/capture src/stream src/platform src/app src/radio src/feeds src/sim src/timing third_party/webview)
+  set(MAC_INCLUDES src/capture src/stream src/platform src/app src/radio src/feeds src/sim src/timing src/dvr third_party/webview)
   string(REGEX MATCH "^[0-9]+[.][0-9]+[.][0-9]+" ARX_VERSION_SHORT "${ARX_VERSION}")
   set_source_files_properties(src/app/main.cpp PROPERTIES COMPILE_DEFINITIONS ARX_VERSION="${ARX_VERSION}")
-  set_source_files_properties(src/app/mac_window.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  set_source_files_properties(src/app/mac_window.mm src/dvr/h264_file_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
   # target | app name | bundle id suffix | sources | definitions
   set(_mac_apps "PlayRX|Play RX|playrx|src/radio/adapters.cpp|ARX_EDITION_RX"
@@ -192,7 +194,8 @@ else()
       message(STATUS "Linux: WebKitGTK not found (webkit2gtk-4.1): headless only")
     endif()
   endif()
-  set(LINUX_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp src/feeds/feed_server.cpp
+  set(LINUX_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/radio/hdz_repair.cpp src/platform/perf.cpp src/radio/combine.cpp src/feeds/feed_server.cpp
+                   src/dvr/dvr.cpp src/dvr/h264_file_linux.cpp
                    src/timing/timing.cpp src/stream/live_out.cpp src/capture/capture_stub.cpp src/capture/net_feed.cpp)
   set_source_files_properties(src/app/main.cpp PROPERTIES COMPILE_DEFINITIONS ARX_VERSION="${ARX_VERSION}")
   add_executable(PlayRX ${LINUX_COMMON} src/radio/adapters.cpp)
@@ -202,7 +205,7 @@ else()
   set_target_properties(PlayRX_sim PROPERTIES OUTPUT_NAME play-rx-sim)
   foreach(t PlayRX PlayRX_sim)
     target_compile_definitions(${t} PRIVATE ARX_EDITION_RX)
-    target_include_directories(${t} BEFORE PRIVATE src/capture src/stream src/platform src/app src/radio src/feeds src/sim src/timing)
+    target_include_directories(${t} BEFORE PRIVATE src/capture src/stream src/platform src/app src/radio src/feeds src/sim src/timing src/dvr)
     target_link_libraries(${t} PRIVATE kepyur_dsp hdz_dsp wsdrcore PkgConfig::TURBOJPEG Threads::Threads)
     if(WEBKIT_FOUND)
       target_compile_definitions(${t} PRIVATE ARX_LINUX_WINDOW)

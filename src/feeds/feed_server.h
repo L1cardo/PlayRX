@@ -74,8 +74,12 @@ public:
   void set_broadcast(bool on);
   bool broadcast() const { return _broadcast.load(); }
 
+  // Sharper pictures (lighter JPEG compression, twice the colour detail) to players on this computer: the app window
+  // and OBS. ~2.4 times the data, so other devices on the network and race PCs (feed nodes) keep the standard ones.
+  void set_sharp(bool on) { _sharp = on; }
+
 private:
-  std::atomic<bool> _broadcast{true};
+  std::atomic<bool> _broadcast{true}, _sharp{true};
   // who takes pictures now (WebSocket and MJPEG players, feed nodes; OBS pages only while broadcast()). With none,
   // push() keeps only a few pictures a second (for /snapshot and the first picture of a new player).
   std::atomic<int> _viewers{0}, _obs_viewers{0};
@@ -93,8 +97,8 @@ private:
     int w = 0, h = 0;
     uint64_t seq = 0;
     int64_t t_ms = 0;
-    std::vector<uint8_t> jpeg;  // of frame `jpeg_seq`, encoded on demand
-    uint64_t jpeg_seq = 0;
+    std::vector<uint8_t> jpeg[2];  // of frame `jpeg_seq`, encoded on demand: [0] standard, [1] sharper
+    uint64_t jpeg_seq[2] = {};
     SlotInfo info;
   };
   void accept_loop();
@@ -106,7 +110,7 @@ private:
   void serve_events(uintptr_t sock, const std::string &key);
   const std::vector<uint8_t> &blank();  // a black JPEG, encoded on first use (on a server thread: COM)
   // The slot's current frame as JPEG (encoding it once per frame, whoever asks first); false if none.
-  bool jpeg_of(int slot, uint64_t &seq, std::vector<uint8_t> &out);
+  bool jpeg_of(int slot, uint64_t &seq, std::vector<uint8_t> &out, bool sharp = false);
   std::string slots_json();
   std::string index_html();
   std::string pilot_html(int slot, bool show_name);
@@ -134,6 +138,7 @@ private:
 };
 
 // JPEG-encode B, G, R, x pixels (libjpeg-turbo; Windows without it: WIC). quality 0..1.
-bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out);
+// colour_422: the colour kept on every line (4:2:2) instead of every other (4:2:0).
+bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out, bool colour_422 = false);
 
 }  // namespace arx

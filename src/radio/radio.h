@@ -20,6 +20,7 @@
 
 #include "combine.h"
 #include "hdz.h"
+#include "snow.h"
 #include "spectrum.h"
 #include "video.h"
 
@@ -46,7 +47,10 @@ struct Pilot {
 class Radio {
 public:
   // lines (AnalogRX low latency): every picture line as it is drawn, on the decoding thread (empty = none)
-  explicit Radio(FrameSink frames, LineSink lines = {});
+  // statics (set_static): what is on while there is no steady picture. The static itself, or (picture = true) one of the
+  // decoder's own stray pictures, which are kept from `frames` meanwhile
+  using StaticSink = std::function<void(const Frame &, bool picture)>;
+  explicit Radio(FrameSink frames, LineSink lines = {}, StaticSink statics = {});
   ~Radio();
   Radio(const Radio &) = delete;
   Radio &operator=(const Radio &) = delete;
@@ -87,6 +91,10 @@ public:
   void set_hd(bool on) { _hd = on; }
   bool hd() const { return _hd; }
   void set_sharp_osd(bool on) { _osd = on; }
+  // HDZero: blocks received badly keep what was shown there before for a frame or two, and stray ones are repaired
+  void set_hdz_clean(bool on) { _hclean = on; }
+  // Analog, no signal: pictures of static (snow.h) to the statics sink; lines: and line by line to the line sink too
+  void set_static(bool on, bool lines) { _static = on, _static_lines = lines; }
   // AnalogRX low latency (this radio feeds the low latency window): whole pictures built on a thread of their own,
   // the bank and decode queues kept short (a backlog is dropped, not drawn late) and the USB, DSP and decode threads
   // in the "Pro Audio" class (Windows). Takes effect at once.
@@ -148,6 +156,9 @@ private:
 
   FrameSink _frames;
   LineSink _lines;
+  StaticSink _statics;
+  std::atomic<bool> _static{false}, _static_lines{false};
+  arx::Snow _snow;  // decode thread (picture(): also the decoder's own picture thread)
   std::atomic<bool> _lowlat{false};
   double _dec_t = 0;  // decode thread: arrival of the block being decoded (stamped on its lines)
   void lowlat_thread();  // the calling thread into / out of the Pro Audio class as _lowlat changes
@@ -208,6 +219,11 @@ private:
   std::atomic<bool> _hd{false}, _osd{false};
   bool _combine_was = false;  // DSP thread: what the last bank did (reset the combiner on a change)
   arx::Combiner _comb;
+  double _comb_fs = 0;          // DSP thread, as the four below: the stream the combiner is following
+  uint64_t _comb_seq = 0;
+  uint32_t _comb_gen = 0;
+  int _comb_lag = 0;            // the antennas' time offset last logged
+  bool _comb_lag_said = false;
   int64_t _comb_t0_ms = 0;
   ComboStatus _comb_status;  // under _m
   // scan
@@ -270,19 +286,24 @@ private:
   double _hrs_shift = 0;
   uint64_t _hwatch = 0;  // bumped by every new HDZero watch (a new front end)
   // HDZero's narrow band (540p60: the same OFDM on a 17 MHz clock, ~15 MHz wide) is found by trying: no frame for
-  // kHdzHuntMs, the other band. Once narrow frames come the adapter is retuned so the carrier sits 7.7-10.6 MHz
-  // from its centre: the adapter's notch at its centre (it loses ~100 kHz there) then falls outside the signal
-  // instead of on ~14 of its carriers. Both kept from watch to watch (the same quad is likely next).
+  // kHdzHuntMs, the other band. Kept from watch to watch (the same quad is likely next).
   bool _hnarrow = false;       // DSP thread
-  bool _hnarrow_tune = false;  // under _m: tune() puts the carrier off centre
   int64_t _hhunt_ms = 0;       // DSP thread: when the band was last chosen or last gave frames
-  std::vector<int16_t> _hiq;
+  std::vector<int16_t> _hiq, _hiqb;
+  std::atomic<bool> _hclean{true};    // set_hdz_clean
+  uint64_t _hseq = 0;                 // DSP thread: the last bank's seq (a gap: placeholders stand in for the banks lost)
+  std::atomic<uint64_t> _hfilled{0};  // banks stood in for
+  std::atomic<uint64_t> _hblocks{0}, _hbad{0}, _hrepaired{0};  // blocks judged, received badly, and strays repaired
+  void hdz_send(size_t pairs, bool two, bool lost, double t_s);  // _hiq (and _hiqb) to the front end
+  std::unique_ptr<hdz::Resampler> _hrs_b;  // the second antenna's (Diversity on), else null
   struct HBlock {
     std::vector<std::complex<float>> y;  // 27 MS/s (narrow: 17), the carrier at 0 Hz
+    std::vector<std::complex<float>> yb;  // the second antenna's, as many (empty: one antenna)
     uint64_t watch;
     bool narrow;
     double shift;
     double t_s;  // when its bank arrived
+    bool lost;   // placeholders for samples the stream lost
   };
   static constexpr size_t kHdzFeQueue = 256;  // ~50 ms of banks
   std::thread _hfront;
@@ -309,7 +330,7 @@ private:
   float _hfps = 0;
   double _hfload = 0, _heload = 0;
   int64_t _hlast_frame_ms = -1;
-  const char *_hmode = "";  // the last frame's format: "720p60", "540p90", "540p60"
+  const hdz::Mode *_hmode = nullptr;  // the last frame's
   hdz::Osd _hosd{};
   // gain: the level of the samples kept in the receiver's clean range (upstream rules.h GainControl: every 100 ms,
   // outside rms 85..260 towards 150, at most 6 dB up / 18 down, the stretch after a change skipped). The levels

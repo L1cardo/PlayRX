@@ -1,5 +1,14 @@
-// Two-antenna video: path A and path B of the 8812BU (one chip, one clock, so their samples line up exactly)
-// combined into one stream before FM demodulation (maximal-ratio combining).
+// Two-antenna video: path A and path B of the 8812BU combined into one stream before FM demodulation (maximal-ratio
+// combining).
+//
+// One chip and one clock, but not on every adapter are the two paths in step: most measure 0 samples apart, wifi-sdr
+// measured B ~146 ns (6 samples at 40 MS/s) ahead of A on one. A time offset is a phase that grows with frequency,
+// which one phase per block cannot undo: added as they come, such paths cancel parts of the band (at 3 samples of
+// 20 MS/s the picture is gone). So the offset is measured from the paths' own correlation at each lag, once at the
+// start and then every half second, and the leading path is delayed by that many whole samples. A measurement
+// counts only when one lag stands out clearly; until one does, the paths are taken as they come. The offset belongs
+// to the adapter, not the signal: reset() keeps what was measured at each sample rate. (The measurement is
+// fpvDROID's, github.com/Auburn/fpvDROID, GPL-2.0, native/radio/combine.*.)
 //
 // Every block of kBlock samples: each path's signal and noise power (the M2M4 estimator: the FM carrier has a
 // constant envelope, so  S = sqrt(2 M2^2 - M4),  N = M2 - S), and the phase of B relative to A (from their
@@ -9,6 +18,7 @@
 #pragma once
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 
 namespace arx {
 
@@ -17,9 +27,15 @@ using cf = std::complex<float>;
 class Combiner {
 public:
   static constexpr size_t kBlock = 1024;
+  static constexpr int kMaxLag = 12;  // the largest time offset between the paths looked for, in samples
 
-  void reset();
-  // a: path A, replaced by the combined stream; b: path B (DSP thread only, like take_stats).
+  // Start afresh at sample rate fs (a new carrier, combining switched on): only the offsets measured are kept.
+  void reset(double fs);
+  // Another adapter: the offsets measured are forgotten too.
+  void forget();
+  // The next process() does not follow on from the last one (the stream restarted, banks lost).
+  void cut() { _cut = true; }
+  // a: path A, replaced by the combined stream; b: path B (DSP thread only, like take_stats). A bank at a time.
   void process(cf *a, const cf *b, size_t n);  // in blocks of kBlock (a shorter last block is fine)
 
   struct Stats {
@@ -28,6 +44,8 @@ public:
     float a_fade = 0;       // fraction of the time A alone was below kFadeDb ...
     float rescued = 0;      // ... of which the combined stream was back above it
     float coherence = 0;    // |correlation| of A and B (1 = the same signal, 0 = no relation)
+    int lag = 0;               // samples path B leads path A by, as compensated (negative: A leads)
+    bool lag_measured = false; // false: none has stood out yet at this sample rate
   };
   // averages since the last call (call ~1/s)
   Stats take_stats();
@@ -35,6 +53,22 @@ public:
 
 private:
   void block(cf *a, const cf *b, size_t n);
+  void measure_lag(const cf *a, const cf *b);
+  void pick_lag();
+  // time offset between the paths
+  static constexpr int kLags = 2 * kMaxLag + 1;
+  double _fs = 40e6;
+  int _lag = 0;
+  bool _lag_measured = false;
+  bool _cut = true;
+  cf _tail_a[kMaxLag] = {}, _tail_b[kMaxLag] = {};  // each path's last samples of the previous process()
+  double _q[kLags] = {}, _qp = 0;  // the measurement under way: |correlation|^2 per lag, and the powers' product
+  int _slices = 0;
+  int64_t _lag_wait = 0;  // samples until the next measurement
+  struct Known {
+    double fs = 0;
+    int lag = 0;
+  } _known[3];  // measured so far (40, 20 MS/s, one more)
   bool _init = false;
   cf _dca{}, _dcb{};
   double _m2a = 0, _m4a = 0, _m2b = 0, _m4b = 0;

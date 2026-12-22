@@ -499,12 +499,12 @@ void LowLatWindow::run() {
       }
     }
 
-    // draw: the picture 4:3 in the middle, black around it (a 16:9 camera: 16:9 inside that 4:3 box)
+    // draw: the picture 4:3 in the middle, black around it (a 16:9 camera: 16:9, as large as the window takes)
     if (rtv) {
       RECT cr;
       GetClientRect(hwnd, &cr);
       const float W = static_cast<float>(std::max<LONG>(cr.right, 1)), H = static_cast<float>(std::max<LONG>(cr.bottom, 1));
-      const float pw = std::min(W, H * 4.f / 3.f), ph = pw * (_wide.load() ? 9.f / 16.f : 3.f / 4.f);
+      const float ar = _wide.load() ? 16.f / 9.f : 4.f / 3.f, pw = std::min(W, H * ar), ph = pw / ar;
       const float black[4] = {0, 0, 0, 1};
       ctx->OMSetRenderTargets(1, &rtv, nullptr);
       ctx->ClearRenderTargetView(rtv, black);

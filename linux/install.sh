@@ -65,21 +65,25 @@ if command -v apt-get >/dev/null 2>&1; then
   sudo apt-get update -qq >>"$LOG" 2>&1 || fail "apt-get update"
   sudo apt-get install -y -qq build-essential cmake ninja-build pkg-config libusb-1.0-0-dev libturbojpeg0-dev xxd \
     >>"$LOG" 2>&1 || fail "apt-get install"
+  sudo apt-get install -y -qq ffmpeg >>"$LOG" 2>&1 || true   # recording
   [ "$WINDOW" = 1 ] && { sudo apt-get install -y -qq libwebkit2gtk-4.1-dev >>"$LOG" 2>&1 || WINDOW=0; }
 elif command -v dnf >/dev/null 2>&1; then
   sudo dnf install -y gcc-c++ make cmake ninja-build pkgconf-pkg-config libusb1-devel turbojpeg-devel vim-common \
     >>"$LOG" 2>&1 || fail "dnf install"
+  command -v ffmpeg >/dev/null 2>&1 || sudo dnf install -y ffmpeg-free >>"$LOG" 2>&1 || true   # recording
   [ "$WINDOW" = 1 ] && { sudo dnf install -y webkit2gtk4.1-devel >>"$LOG" 2>&1 || WINDOW=0; }
 elif command -v pacman >/dev/null 2>&1; then
   sudo pacman -S --needed --noconfirm base-devel cmake ninja pkgconf libusb libjpeg-turbo xxd >>"$LOG" 2>&1 ||
     sudo pacman -S --needed --noconfirm base-devel cmake ninja pkgconf libusb libjpeg-turbo tinyxxd >>"$LOG" 2>&1 ||
     sudo pacman -S --needed --noconfirm base-devel cmake ninja pkgconf libusb libjpeg-turbo vim >>"$LOG" 2>&1 ||
     fail "pacman -S"
+  sudo pacman -S --needed --noconfirm ffmpeg >>"$LOG" 2>&1 || true   # recording
   [ "$WINDOW" = 1 ] && { sudo pacman -S --needed --noconfirm webkit2gtk-4.1 >>"$LOG" 2>&1 || WINDOW=0; }
 else
   fail "no apt-get, dnf or pacman: install a C++20 compiler, cmake, ninja, pkg-config, libusb-1.0 (dev), libturbojpeg (dev), xxd and (for the window) webkit2gtk-4.1 (dev) yourself, then run this again"
 fi
 command -v xxd >/dev/null 2>&1 || fail "xxd is missing (Debian/Ubuntu: sudo apt install xxd; older: vim-common; Arch: tinyxxd)"
+command -v ffmpeg >/dev/null 2>&1 || say "   ffmpeg could not be installed: everything works except recording"
 [ "$PI" = 0 ] && [ "$WINDOW" = 0 ] && say "   WebKitGTK could not be installed: no app window, Play RX runs in the browser only"
 
 say "== 2/6 the adapters: USB access, and Linux's own Wi-Fi driver kept off them"

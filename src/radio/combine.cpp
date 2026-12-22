@@ -3,21 +3,125 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace arx {
 
-void Combiner::reset() {
+namespace {
+// Measuring the offset: kSlices stretches of kSlice samples, one from the start of each process() (a bank: 13 ms in
+// all at 40 MS/s, 26 ms at 20 MS/s, so every part of the picture gets a say), again every kLagEvery s.
+constexpr size_t kSlice = Combiner::kBlock, kSpan = kSlice + 2 * Combiner::kMaxLag;
+constexpr int kSlices = 64;
+constexpr double kLagEvery = 0.5;
+// It counts when the paths are this coherent at the best lag (squared: 0.2 as an amplitude) and no lag kLagApart or
+// more away comes within kLagClear of it (a bare carrier correlates the same at every lag, a flat coloured area
+// again every subcarrier cycle).
+constexpr double kLagMinCoh2 = 0.04, kLagClear = 0.8;
+constexpr int kLagApart = 4;
+}  // namespace
+
+void Combiner::reset(double fs) {
+  Known known[std::size(_known)];
+  std::copy(std::begin(_known), std::end(_known), known);
   *this = Combiner{};
+  std::copy(std::begin(known), std::end(known), _known);
+  _fs = fs;
+  for (const Known &k : _known)
+    if (std::fabs(k.fs - fs) < 1) _lag = k.lag, _lag_measured = true;
+}
+
+void Combiner::forget() {
+  const double fs = _fs;
+  *this = Combiner{};
+  _fs = fs;
 }
 
 void Combiner::process(cf *a, const cf *b, size_t n) {
-  while (n > 0) {
-    const size_t m = std::min(n, kBlock);
-    block(a, b, m);
-    a += m;
-    b += m;
-    n -= m;
+  if (n == 0) return;
+  if (_cut) {  // nothing to follow on from: at the start the first sample held, on a running combiner silence
+    std::fill(std::begin(_tail_a), std::end(_tail_a), _init ? cf{} : a[0]);
+    std::fill(std::begin(_tail_b), std::end(_tail_b), _init ? cf{} : b[0]);
+    _cut = false;
   }
+  if (_lag_wait > 0) _lag_wait -= static_cast<int64_t>(n);
+  else if (n >= kSpan) measure_lag(a, b);
+  // the last kMaxLag samples of each path up to the end of this call, as they came in (a is overwritten below)
+  cf ta[kMaxLag], tb[kMaxLag];
+  for (size_t j = 0; j < static_cast<size_t>(kMaxLag); j++) {
+    const size_t back = kMaxLag - j;
+    ta[j] = back <= n ? a[n - back] : _tail_a[j + n];
+    tb[j] = back <= n ? b[n - back] : _tail_b[j + n];
+  }
+  if (_lag > 0) {  // B leads: A with B from _lag samples back, the first of those the last call's
+    const size_t lag = static_cast<size_t>(_lag), m0 = std::min(n, kBlock), old = std::min(lag, m0);
+    cf head[kBlock];
+    std::copy(_tail_b + kMaxLag - lag, _tail_b + kMaxLag - lag + old, head);
+    std::copy(b, b + (m0 - old), head + old);
+    block(a, head, m0);
+    for (size_t at = m0; at < n; at += kBlock) block(a + at, b + at - lag, std::min(n - at, kBlock));
+  } else {
+    if (_lag < 0) {  // A leads: A itself delayed, in place
+      const size_t lag = static_cast<size_t>(-_lag), old = std::min(lag, n);
+      std::copy_backward(a, a + (n - old), a + n);
+      std::copy(_tail_a + kMaxLag - lag, _tail_a + kMaxLag - lag + old, a);
+    }
+    for (size_t at = 0; at < n; at += kBlock) block(a + at, b + at, std::min(n - at, kBlock));
+  }
+  std::copy(std::begin(ta), std::end(ta), _tail_a);
+  std::copy(std::begin(tb), std::end(tb), _tail_b);
+}
+
+// One slice of the measurement: kSpan samples of A against the kSlice in the middle of them of B, each without its
+// mean (the adapter's DC line is on both and would correlate at every lag). Where B leads by L it peaks at lag L.
+void Combiner::measure_lag(const cf *a, const cf *b) {
+  float xr[kSpan], xi[kSpan], yr[kSlice], yi[kSlice];
+  cf ma{}, mb{};
+  for (size_t i = 0; i < kSpan; i++) ma += a[i];
+  for (size_t i = 0; i < kSlice; i++) mb += b[kMaxLag + i];
+  ma /= static_cast<float>(kSpan);
+  mb /= static_cast<float>(kSlice);
+  for (size_t i = 0; i < kSpan; i++) xr[i] = a[i].real() - ma.real(), xi[i] = a[i].imag() - ma.imag();
+  float pa = 0, pb = 0;
+  for (size_t i = 0; i < kSlice; i++) {
+    yr[i] = b[kMaxLag + i].real() - mb.real(), yi[i] = b[kMaxLag + i].imag() - mb.imag();
+    pa += xr[kMaxLag + i] * xr[kMaxLag + i] + xi[kMaxLag + i] * xi[kMaxLag + i];
+    pb += yr[i] * yr[i] + yi[i] * yi[i];
+  }
+  float cr[kLags] = {}, ci[kLags] = {};
+  for (size_t i = 0; i < kSlice; i++)
+    for (int k = 0; k < kLags; k++) {
+      cr[k] += xr[i + k] * yr[i] + xi[i + k] * yi[i];
+      ci[k] += xi[i + k] * yr[i] - xr[i + k] * yi[i];
+    }
+  // slices add up as powers: the phase between the antennas turns from one to the next, the lag does not
+  for (int k = 0; k < kLags; k++) _q[k] += static_cast<double>(cr[k]) * cr[k] + static_cast<double>(ci[k]) * ci[k];
+  _qp += static_cast<double>(pa) * pb;
+  if (++_slices < kSlices) return;
+  pick_lag();
+  std::fill(std::begin(_q), std::end(_q), 0.0);
+  _qp = 0;
+  _slices = 0;
+  _lag_wait = static_cast<int64_t>(kLagEvery * _fs);
+}
+
+void Combiner::pick_lag() {
+  const int best = static_cast<int>(std::max_element(_q, _q + kLags) - _q);
+  if (best == 0 || best == kLags - 1 || _q[best] <= kLagMinCoh2 * _qp) return;
+  for (int k = 0; k < kLags; k++)
+    if (std::abs(k - best) >= kLagApart && _q[k] > kLagClear * _q[best]) return;
+  int lag = best - kMaxLag;
+  // an offset between two samples, or echoes that come and go: stay with the one in use unless its neighbour is
+  // clearly better (one sample out costs the picture next to nothing, moving back and forth would show)
+  if (_lag_measured && std::abs(lag - _lag) == 1 && _q[_lag + kMaxLag] > 0.7 * _q[best]) lag = _lag;
+  _lag = lag;
+  _lag_measured = true;
+  Known *slot = &_known[0];
+  for (Known &k : _known)
+    if (k.fs <= 0 || std::fabs(k.fs - _fs) < 1) {
+      slot = &k;
+      break;
+    }
+  *slot = Known{_fs, lag};
 }
 
 void Combiner::block(cf *a, const cf *b, size_t n) {
@@ -106,6 +210,8 @@ void Combiner::block(cf *a, const cf *b, size_t n) {
 
 Combiner::Stats Combiner::take_stats() {
   Stats s;
+  s.lag = _lag;
+  s.lag_measured = _lag_measured;
   if (_nb == 0) return s;
   auto db = [](double v) { return static_cast<float>(10 * std::log10(std::max(v, 1e-10))); };
   s.snr_a_db = db(_sa / _nb);

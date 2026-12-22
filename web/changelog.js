@@ -1,0 +1,152 @@
+// What changed in each version that went to GitHub, newest first: the What's new page, and the note shown once after an
+// update. Versions built in between are not listed: their changes are in the next one that goes to GitHub.
+//
+// The top entry is the version being worked on, with EVERYTHING since the last one on GitHub. While working: keep its v
+// the same as VERSION, add each change to it, and rewrite or remove a line that a later change replaced, so it reads as
+// one release. Before a commit: check it against the changes themselves (git log / git diff since the last version on
+// GitHub), and add its version to SHIPPED in that same commit. The next change after it starts a new top entry.
+// scripts/check-changelog.js (run by stage-win.sh and export-rx.js) refuses a list that does not keep to this.
+//
+// One change per line, in words a pilot understands:
+//   ['new' | 'better' | 'fixed', 'text']                    both apps
+//   ['new', 'text', 'rx']                                   Play RX only
+
+// The versions on GitHub, oldest first. The two apps do not always go out together: an entry only one of them has is
+// shown as part of the other's next version.
+export const SHIPPED = {
+  rx: ['0.9.2.44', '0.9.2.55', '0.9.2.62', '0.9.2.80', '0.9.2.108', '0.9.3.01', '0.9.3.03', '0.9.3.43', '0.9.3.44', '0.9.3.45', '0.9.3.46', '0.9.3.47', '0.9.3.64'],
+};
+
+export const LOG = [
+  {v: '0.9.3.64', d: '2026-12-22', c: [
+    ['new', 'Guided setup: on a new installation, short steps check the adapter, get a first picture (it can look for the quad\'s channel), set up the picture and show what OBS or FPV Trackside needs. Every step can be skipped. Open it any time from Settings → Guided setup.'],
+    ['new', 'Recording: the Record button on the Live page saves every feed as MP4 files, with a timer. Nothing is recorded until you press it. Folder, quality and disk limit are in Settings → Recording.', 'rx'],
+    ['new', 'Recording and a lost feed: it waits for the feed to come back (0 to 60 seconds, 10 by default), then saves the clip, says so in the top bar, and starts a new clip by itself when the feed returns.'],
+    ['new', 'Settings → Recording → Record no signal / static: keep recording a feed while it has no signal.'],
+    ['new', 'Settings → Picture → Static instead of No Signal: an analog feed with no signal shows the receiver\'s own static, like goggles do.'],
+    ['new', 'Settings → Picture → Sharper feeds: less compression to the app and to OBS on the same PC.'],
+    ['new', 'Settings → Picture → HDZero clean-up: stray wrong squares are repaired, without adding delay.'],
+    ['new', 'HDZero 1080p30, and 16:9 HDZero cameras are recognised by themselves.'],
+    ['new', 'A warning on every page when Windows Update has put its Wi-Fi driver on an adapter.'],
+    ['new', 'What\'s new: each release and what changed in it, shown once after an update. Open it any time from the side menu, or by clicking the version number at the top.'],
+    ['better', 'HDZero: a new decoder that corrects for the adapter\'s own filter, holds on in weak signal and uses both antennas (with Diversity on). Far fewer wrong squares in the picture.'],
+    ['better', 'Analog: an adapter\'s two antennas are lined up exactly before they are combined.'],
+    ['better', '16:9 cameras keep every line of the picture, and stay 16:9 while the signal is weak or lost.'],
+    ['better', 'Adapters & scan has a step-by-step guide for an adapter that stopped working after a Windows update: check the driver, remove the wrong one, set the adapter up again. Each command has a Copy button.'],
+    ['better', 'Labels on the Live feeds are easier to read over a bright or noisy picture.'],
+    ['fixed', 'A feed set to HDZero could go back to analog when it took over a spare adapter.'],
+  ]},
+  {v: '0.9.3.47', d: '2026-12-06', c: [
+    ['fixed', 'HDZero 720p60 no longer flashes frames of noise (seen on a Nano 90).'],
+  ]},
+  {v: '0.9.3.46', d: '2026-12-06', c: [
+    ['new', 'HDZero 540p60 (narrow band). The app finds the mode by itself.'],
+  ]},
+  {v: '0.9.3.45', d: '2026-12-06', c: [
+    ['new', 'HDZero at 90 fps, for example the Nano 90.'],
+  ]},
+  {v: '0.9.3.44', d: '2026-12-05', c: [
+    ['new', 'Record signal on HDZero feeds: saves a second of the raw radio signal, to help get a new HDZero mode working.'],
+  ]},
+  {v: '0.9.3.43', d: '2026-12-04', c: [
+    ['new', 'OBS on / off in the top bar: blanks the OBS sources and stops their video when you are not streaming.'],
+    ['new', 'The Log page shows where the processor time goes, feed by feed.'],
+    ['new', 'HDZero: set a feed\'s System to HDZero to receive an HDZero video transmitter on Raceband.'],
+    ['new', '16:9 analog cameras: Picture on each feed is Auto, 4:3 or 16:9. Auto follows the camera\'s own widescreen signal.'],
+    ['new', 'A 16:9 camera fills the whole frame of its FPV Trackside stream and of the low latency window.'],
+    ['better', 'Each feed is its own card, so nothing is cut off on a smaller window.', 'rx'],
+    ['better', 'Settings: every control sits in one column, and on a narrow window the sections become tabs along the top.'],
+    ['better', 'The OBS page and the Feeds cards are lined up.', 'rx'],
+    ['better', 'Less work for the PC: faster picture compression, and no video sent to pages that are hidden.'],
+    ['better', 'A 16:9 camera gets a 16:9 tile on the Live page.'],
+    ['better', 'The pilot name on a Live tile no longer has a dark shadow box behind it.'],
+  ]},
+  {v: '0.9.3.06', d: '2026-11-29', c: [
+  ]},
+  {v: '0.9.3.03', d: '2026-11-29', c: [
+    ['better', 'The guide has advice for slower PCs, such as the Intel N100.'],
+  ]},
+  {v: '0.9.3.01', d: '2026-11-29', c: [
+    ['new', 'Linux: the app has its own window on a desktop, and an entry in the applications menu.'],
+    ['new', 'Settings → Receivers → Spread decoding over more cores, for slower PCs.'],
+    ['better', 'Decoding is about 14% faster for everyone, with the same picture.'],
+    ['fixed', 'A clean picture again: since 0.9.2.108 the adapter received a channel twice as wide as the video needs, which added grain and coloured speckle.'],
+  ]},
+  {v: '0.9.2.108', d: '2026-11-26', c: [
+    ['new', 'HD button on the Live page: still parts of the picture settle down, and there is less noise near the edge of range.'],
+    ['new', 'Settings → Picture → Sharp OSD: crisper on-screen text with no coloured fringes and no added delay.'],
+    ['new', 'USB 3 recovery (Settings → Receivers): an adapter whose USB link locks up is freed in place instead of being restarted. Thanks to Auburn for finding the fix.'],
+    ['new', 'USB check (Settings → Receivers): 20 seconds of every adapter\'s stream, as a report you can copy.'],
+  ]},
+  {v: '0.9.2.80', d: '2026-11-23', c: [
+    ['new', 'Play RX for macOS (Apple silicon) and Linux.', 'rx'],
+    ['better', 'The last leftover recording settings are gone: Play RX shows live video only.', 'rx'],
+  ]},
+  {v: '0.9.2.79', d: '2026-11-23', c: [
+  ]},
+  {v: '0.9.2.78', d: '2026-11-23', c: [
+    ['new', 'Low latency mode (Windows): one feed in its own window, each line drawn as it arrives, with a reading of the delay and a switch to pause the other feeds.'],
+    ['better', 'OBS sources reload themselves after an update.'],
+    ['fixed', 'A power cut while saving can no longer empty the settings.'],
+    ['fixed', 'Security: other devices on your network can only read the app\'s own pages.'],
+  ]},
+  {v: '0.9.2.62', d: '2026-11-19', c: [
+    ['new', 'Live page: change a feed\'s channel on its tile, + Watch a channel, and a full-screen button on each feed. Thanks to Tinkerfox and Auburn for the idea.'],
+    ['better', 'Full screen: the feeds are centred, with a short last row centred under the others.'],
+    ['better', '"Weak signal" instead of NO SIGNAL when a picture is still getting through.'],
+    ['fixed', 'Mac: adapters that start in USB 2 are switched to USB 3.'],
+    ['fixed', 'Mac: Remove, and everything else that asks "Are you sure?", works.'],
+    ['fixed', 'Full screen with more than one feed showed an empty grey screen.'],
+    ['fixed', 'An adapter that comes back at USB 2 after a replug is switched to USB 3 again.'],
+  ]},
+  {v: '0.9.2.55', d: '2026-11-18', c: [
+    ['better', 'Feed node: the gain set on the main PC drives the node\'s adapter.'],
+    ['better', 'Windows: an adapter starts in about 11 seconds instead of 47.'],
+    ['better', 'A late block of data from an adapter is skipped instead of restarting its whole stream.'],
+    ['fixed', 'Feed nodes show up in the list of video sources.'],
+    ['fixed', 'The installer lets phones and feed nodes through the Windows firewall on a private network.'],
+  ]},
+  {v: '0.9.2.44', d: '2026-11-18', c: [
+    ['new', 'The first public release of Play RX.', 'rx'],
+    ['new', 'A link to the Discord in the side menu.'],
+  ]},
+  {v: '0.9.2.42', d: '2026-11-18', c: [
+    ['new', 'The version number shows in the window title and the top bar.'],
+    ['new', 'Use a USB video receiver or capture card for a feed (Windows).'],
+    ['new', 'Feed node: use the adapters of another PC on your network.'],
+    ['better', 'A new icon for Live.', 'rx'],
+    ['fixed', 'Removing a feed shows straight away.', 'rx'],
+    ['fixed', 'Mac: the app builds again with the FPV Trackside streams in it.'],
+  ]},
+  {v: '0.9.2', d: '2026-11-16', c: [
+    ['new', 'FPV Trackside: every feed as its own video stream.'],
+    ['new', 'Each feed as a camera in Windows, for Discord, OBS and others.'],
+  ]},
+  {v: '0.9.1', d: '2026-11-16', c: [
+    ['new', 'Analog 5.8 GHz video from RTL8812BU USB Wi-Fi adapters, one feed for each, in the app and in OBS.'],
+  ]},
+];
+
+const parts = v => String(v || '').split('.').map(Number);
+// < 0, 0, > 0: is version a older than, the same as or newer than b
+export const cmpVer = (a, b) => {
+  const x = parts(a), y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+};
+
+// What this app's What's new shows ('league' or 'rx'), newest first: its versions on GitHub and the one being worked on,
+// each with every change since the one before, new things first. The first version of all has only what was new.
+const KINDS = ['new', 'better', 'fixed'];
+export const logFor = app => {
+  const mine = [...SHIPPED[app]];
+  if (cmpVer(LOG[0].v, mine[mine.length - 1]) > 0) mine.push(LOG[0].v);
+  return mine.map((v, i) => {
+    const part = LOG.filter(e => cmpVer(e.v, v) <= 0 && (!i || cmpVer(e.v, mine[i - 1]) > 0)).reverse();
+    const c = part.flatMap(e => e.c).filter(x => (!x[2] || x[2] === app) && (i || x[0] === 'new'));
+    return {v, d: part.length ? part[part.length - 1].d : '', c: KINDS.flatMap(k => c.filter(x => x[0] === k))};
+  }).filter(e => e.c.length).reverse();
+};

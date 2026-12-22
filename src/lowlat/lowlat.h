@@ -32,7 +32,7 @@ public:
   int slot() const { return _slot.load(std::memory_order_relaxed); }  // 0 = closed (also after the user closes it)
   void line(int n, const kp::Line &l);  // a decoder thread: a line of slot n's picture
   void clear();                         // the picture to black (a new channel, no signal)
-  void set_wide(bool w) { _wide = w; }  // a 16:9 camera: its picture un-squeezed, black bars above and below
+  void set_wide(bool w) { _wide = w; }  // a 16:9 camera: its picture un-squeezed, 16:9 (a 16:9 screen is filled)
 
   struct Stats {
     bool tearing = false;     // the display takes presents mid-scan (DXGI tearing support)

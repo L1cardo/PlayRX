@@ -2,11 +2,15 @@
 //   usb_controller(vid, pid, port)  the USB host controller an adapter is plugged into ("AMD USB 3.10 eXtensible
 //                                   Host Controller - 1.10 (Microsoft) [PCI 1022:15B7]"); "" if unknown
 //   power_info()                    mains or battery, and the Windows power plan and power mode
+//   adapter_driver_problems()       receiver adapters on a driver other than WinUSB (Windows Update's Realtek
+//                                   Wi-Fi driver): they show at USB 2 and cannot be opened
 // Windows only (SetupAPI / CfgMgr32 / PowrProf); on macOS and Linux both say "" (not shown).
 // Header-only so the Mac and Linux builds need no new source file.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -109,6 +113,48 @@ inline std::string usb_controller(uint16_t vid, uint16_t pid, const std::string 
   return found;
 }
 
+// A receiver adapter that Windows has given a driver other than WinUSB: usually Windows Update installing Realtek's
+// own Wi-Fi driver (netrtwlanu.inf, service RtlWlanu), which outranks the libwdi WinUSB driver. The adapter still
+// shows on the bus (at USB 2) but cannot be opened, and cannot be switched to USB 3.
+struct DriverProblem {
+  std::string name;     // what Windows calls it: "Realtek 8812BU Wireless LAN 802.11ac USB NIC"
+  std::string inf;      // the driver package to delete: "oem106.inf" (oemNN.inf: the number differs per PC);
+                        // a name without "oem" is Windows' own copy (cannot be deleted; the adapter setup overrides it)
+  std::string service;  // "RtlWlanu"; "" = no driver at all
+  std::string port;     // libusb's port path ("5.1"), as AdapterInfo::port
+};
+
+// Every RTL8812BU on the bus whose driver is not WinUSB (or libusbK / libusb0, which libusb also opens).
+inline std::vector<DriverProblem> adapter_driver_problems(
+    const std::vector<std::wstring> &ids = {L"VID_0BDA&PID_B812", L"VID_2357&PID_0115"}) {
+  using namespace usb_info_detail;
+  std::vector<DriverProblem> out;
+  HDEVINFO set = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+  if (set == INVALID_HANDLE_VALUE) return out;
+  SP_DEVINFO_DATA d{};
+  d.cbSize = sizeof(d);
+  for (DWORD i = 0; SetupDiEnumDeviceInfo(set, i, &d); i++) {
+    std::wstring id = instance_id(d.DevInst);
+    for (auto &c : id) c = static_cast<wchar_t>(towupper(c));
+    if (id.find(L"&MI_") != std::wstring::npos) continue;  // an interface, not the device
+    if (std::none_of(ids.begin(), ids.end(), [&](const std::wstring &w) { return id.find(w) != std::wstring::npos; })) continue;
+    std::wstring svc = prop(d.DevInst, DEVPKEY_Device_Service);
+    std::wstring up = svc;
+    for (auto &c : up) c = static_cast<wchar_t>(towupper(c));
+    if (up == L"WINUSB" || up == L"LIBUSBK" || up == L"LIBUSB0") continue;
+    DriverProblem p;
+    std::wstring name = prop(d.DevInst, DEVPKEY_Device_FriendlyName);
+    if (name.empty()) name = prop(d.DevInst, DEVPKEY_Device_DeviceDesc);
+    p.name = narrow(name.c_str());
+    p.inf = narrow(prop(d.DevInst, DEVPKEY_Device_DriverInfPath).c_str());
+    p.service = narrow(svc.c_str());
+    p.port = port_path(prop(d.DevInst, DEVPKEY_Device_LocationPaths));
+    out.push_back(p);
+  }
+  SetupDiDestroyDeviceInfoList(set);
+  return out;
+}
+
 inline PowerInfo power_info() {
   PowerInfo p;
   SYSTEM_POWER_STATUS ps{};
@@ -156,6 +202,10 @@ inline std::string cpu_name() {  // "AMD Ryzen 7 5800X 8-Core Processor"
   return s;
 }
 #else
+struct DriverProblem {
+  std::string name, inf, service, port;
+};
+inline std::vector<DriverProblem> adapter_driver_problems() { return {}; }
 inline std::string usb_controller(uint16_t, uint16_t, const std::string &) { return ""; }
 inline PowerInfo power_info() { return {}; }
 inline std::string cpu_name() { return ""; }
