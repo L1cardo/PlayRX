@@ -15,11 +15,11 @@ Reckon on 20–30 minutes the first time (mostly downloads), and 2–5 minutes f
 - About 3 GB of free disk space for the tools and the build.
 - **RTL8812BU adapters** (TP-Link Archer T4U v3, Cudy AC1300, …) on **USB 3**. On a Mac that usually means a
   USB‑C to USB‑A adapter or a USB 3 hub: use a **good USB 3 hub**. A marginal hub drops the adapter back to
-  USB 2 and the picture stays black (see [Troubleshooting](#black-picture-or-no-packet-within-timeout)).
+  USB 2 and the picture stays black (see [Troubleshooting](#black-picture-or-no-packet-within-timeout-on-the-log-page)).
 - No driver is needed on a Mac: Play RX talks to the adapters directly.
 
-On a Mac, Play RX has the Live view, OBS sources, FPV Trackside streams, the band scan and feed nodes. Low latency
-mode, webcams for other programs and USB capture cards are Windows only for now.
+On a Mac, Play RX has the Live view, HDZero, recording (new, not tested yet), OBS sources, FPV Trackside streams, the band
+scan and feed nodes. Low latency mode, webcams for other programs and USB capture cards are Windows only for now.
 
 ## 1. Open Terminal
 
@@ -95,7 +95,7 @@ tar xzf ~/Downloads/playrx-source-*.tar.gz
 ls -d ~/playrx-source-*
 ```
 
-The last line shows the folder, e.g. `/Users/you/playrx-source-0.9.2.80`. (Double-clicking the archive in
+The last line shows the folder, e.g. `/Users/you/playrx-source-0.9.3.65`. (Double-clicking the archive in
 Finder also works; it unpacks into Downloads. Then use that folder below.)
 
 **Or with git** (for developers; the Command Line Tools include git):
@@ -104,7 +104,7 @@ Finder also works; it unpacks into Downloads. Then use that folder below.)
 cd ~
 git clone --recursive https://github.com/scerstt/PlayRX.git
 cd PlayRX
-(cd third_party/kepyur && git apply ../../patches/kepyur-000*.patch)
+(cd third_party/kepyur && git apply ../../patches/kepyur-00*.patch)
 (cd third_party/kepyur/third_party/wifi-sdr && git fetch -q origin && git checkout -q 9433c1f && git apply ../../../../patches/wifi-sdr-000*.patch)
 (cd third_party/kepyur/third_party/wifi-sdr/external/devourer && git apply ../../../../../../patches/devourer-0001-windows-usb.patch)
 (cd third_party/kepyur/third_party/libusb && git apply ../../../../patches/libusb-0001-winusb-raw-io.patch)
@@ -112,10 +112,10 @@ cd PlayRX
 
 ## 5. Build
 
-Go into the folder from step 4 and run the build script with `bash` (replace the version with yours):
+Go into the folder from step 4 (the first line picks the newest one there) and run the build script with `bash`:
 
 ```bash
-cd ~/playrx-source-0.9.2.80
+cd "$(ls -dt ~/playrx-source-*/ | head -1)"
 bash mac/build.sh --install
 ```
 
@@ -144,8 +144,8 @@ When it ends with **Done:**, it worked.
 3. macOS asks whether Play RX may **find devices on your local network**: click **Allow**. (It serves its video
    to OBS, FPV Trackside and other computers. You can change this later in System Settings → Privacy & Security
    → Local Network.)
-4. Plug the adapters in (USB 3), open the **Feeds** page and add a feed per transmitter: its picture appears on
-   **Live**.
+4. Plug the adapters in (USB 3). The first time, a short guided setup helps you get a picture (**Settings → Guided setup**
+   opens it again). Then open the **Feeds** page and add a feed per transmitter: its picture appears on **Live**.
 
 Settings, feeds and adapter names are kept in `~/Library/Application Support/Play RX`.
 
@@ -159,14 +159,14 @@ stay. The old source folder can be deleted.
 
 1. Quit Play RX and drag **Applications → Play RX** to the Bin.
 2. Your settings (optional): `rm -rf ~/Library/Application\ Support/Play\ RX`
-3. The source folder (e.g. `rm -rf ~/playrx-source-0.9.2.80`).
+3. The source folder (e.g. `rm -rf ~/playrx-source-0.9.3.65`, with your version).
 4. The Homebrew packages, only if nothing else uses them: `brew uninstall ninja libusb jpeg-turbo`
    (cmake and pkg-config are often used by other things: keep them unless you know).
 
 ## Trying it without adapters
 
 ```bash
-cd ~/playrx-source-0.9.2.80
+cd "$(ls -dt ~/playrx-source-*/ | head -1)"
 bash mac/build.sh --sim
 mkdir -p rec
 build/mac.noindex/gen_testsignal rec/sim_R1 --mhz 5658 --label R1
@@ -218,8 +218,9 @@ page). Those leave out kepyur. Download **`playrx-source-<version>.tar.gz`** fro
 ### `bad interpreter: Operation not permitted` / `Permission denied` on a `.sh` file
 macOS quarantined the downloaded files. The build script clears this for its own folder; if you see it anyway:
 ```bash
-xattr -dr com.apple.quarantine ~/playrx-source-0.9.2.80
-chmod +x ~/playrx-source-0.9.2.80/fw/*.sh ~/playrx-source-0.9.2.80/mac/*.sh
+cd "$(ls -dt ~/playrx-source-*/ | head -1)"
+xattr -dr com.apple.quarantine .
+chmod +x fw/*.sh mac/*.sh
 ```
 
 ### `BUILD FAILED: compile`

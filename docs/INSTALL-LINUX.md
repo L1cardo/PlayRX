@@ -20,7 +20,8 @@ Reckon on 10 minutes on a PC (20–30 on a Raspberry Pi) the first time.
 - **Raspberry Pi:** a **Pi 5** is recommended. A Pi 4 manages **one** adapter at best (its CPU is the limit),
   and it needs good cooling. Use the blue USB 3 ports.
 
-On Linux, Play RX has the Live view, OBS sources (Browser Source / MJPEG URLs), the band scan and feed nodes.
+On Linux, Play RX has the Live view, HDZero, recording (new, not tested yet), OBS sources (Browser Source / MJPEG URLs), the
+band scan and feed nodes.
 Low latency mode, FPV Trackside streams, webcams and USB capture cards are not available on Linux yet. A Linux
 box makes a good **feed node**: its adapters' pictures go over the network to Play RX on a Windows PC or Mac.
 
@@ -35,19 +36,19 @@ Type or paste each command and press **Enter**. Run them as **your normal user**
 ## 2. Get the source
 
 **Recommended: the release's source archive.** It already contains everything (kepyur, its submodules and the
-patches applied), so no git is needed. Replace `0.9.2.80` with the newest version on the
+patches applied), so no git is needed. The second line looks up the newest version on the
 [Releases](https://github.com/scerstt/PlayRX/releases) page:
 
 ```bash
 cd ~
-V=0.9.2.80
+V=$(wget -qO- https://api.github.com/repos/scerstt/PlayRX/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p'); echo "Play RX $V"
 wget https://github.com/scerstt/PlayRX/releases/download/v$V/playrx-source-$V.tar.gz
 tar xzf playrx-source-$V.tar.gz
 cd playrx-source-$V
 ```
 
-(No `wget`? `sudo apt install wget`, or use `curl -LO <the same address>`. Or download the file in a browser and
-unpack it from your Downloads folder.)
+(No `wget`? `sudo apt install wget`. If the second line prints no version, type it yourself, for example `V=0.9.3.65`. Or
+download the file in a browser and unpack it from your Downloads folder.)
 
 **Or with git** (for developers):
 
@@ -56,7 +57,7 @@ sudo apt install git
 cd ~
 git clone --recursive https://github.com/scerstt/PlayRX.git
 cd PlayRX
-(cd third_party/kepyur && git apply ../../patches/kepyur-000*.patch)
+(cd third_party/kepyur && git apply ../../patches/kepyur-00*.patch)
 (cd third_party/kepyur/third_party/wifi-sdr && git fetch -q origin && git checkout -q 9433c1f && git apply ../../../../patches/wifi-sdr-000*.patch)
 (cd third_party/kepyur/third_party/wifi-sdr/external/devourer && git apply ../../../../../../patches/devourer-0001-windows-usb.patch)
 (cd third_party/kepyur/third_party/libusb && git apply ../../../../patches/libusb-0001-winusb-raw-io.patch)
@@ -93,7 +94,8 @@ Options: `--service` runs it as the headless service on a PC too; `--no-service`
   `.local` names work.
 
 Then plug the adapters into USB 3 ports (if one was already plugged in during the install, unplug it and plug it
-back in once), open **Feeds** and add a feed per transmitter: its picture appears on **Live**.
+back in once). The first time, a short guided setup helps you get a picture (**Settings → Guided setup** opens it again).
+Then open **Feeds** and add a feed per transmitter: its picture appears on **Live**.
 
 > Headless (a Pi, or the service) the web page is always open to the network: there is no window to use instead.
 > Anyone on your network can open it, so use it on a network you trust. In the app window, other devices reach it
