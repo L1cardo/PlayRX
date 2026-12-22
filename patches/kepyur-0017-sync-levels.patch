@@ -1,0 +1,82 @@
+diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
+index 38258f0..754dc7f 100644
+--- a/native/dsp/video.cpp
++++ b/native/dsp/video.cpp
+@@ -563,9 +563,39 @@ private:
+     return false;
+   }
+ 
++  // AnalogRX: the histogram takes the first bump above the sync tip for blanking. In a weak signal that can be noise on
++  // the tip itself, or the picture's black: then the sync threshold is off and lines are missed. The pulses are known
++  // now, so measure where each level is sent: the tip inside the pulse, blanking on the back porch after it.
++  // From the last lines only: decoding goes on where they end, and the levels may sag within a field.
++  bool porch_levels(const std::vector<double> &edges, float sgn, float &t, float &b) {
++    const double us = 1e-6 * fs;
++    std::vector<float> ts, bs;
++    for (size_t k = edges.size() - 1; k > 0 && ts.size() < 24; k--) {
++      const double iv = (edges[k] - edges[k - 1]) / us;
++      if (iv < 62.5 || iv > 65.0) continue;  // a line apart: both real
++      auto mean = [&](double from, double to) {
++        const size_t i0 = static_cast<size_t>(edges[k - 1] + from * us), i1 = static_cast<size_t>(edges[k - 1] + to * us);
++        float s = 0;
++        for (size_t i = i0; i < i1; i++) s += acq[i];
++        return sgn * s / static_cast<float>(i1 - i0);
++      };
++      ts.push_back(mean(1.2, 3.6));  // (as measure_levels)
++      bs.push_back(mean(5.8, 8.8));
++    }
++    if (ts.size() < 10) return false;
++    std::nth_element(ts.begin(), ts.begin() + ts.size() / 2, ts.end());
++    std::nth_element(bs.begin(), bs.begin() + bs.size() / 2, bs.end());
++    const float tm = ts[ts.size() / 2], bm = bs[bs.size() / 2];
++    if (bm - tm < 0.05f) return false;
++    t = tm;
++    b = bm;
++    return true;
++  }
++
+   // acquisition: pick polarity + levels + line period from a 60 ms buffer
+   void acquire() {
+     float best = 0, bt = 0, bb = 0, bs = 0;
++    std::vector<double> best_edges;
+     for (float sgn : {+1.f, -1.f}) {
+       if (o.force_invert && sgn > 0) continue;
+       float t, b;
+@@ -598,6 +628,7 @@ private:
+         bs = sgn;
+         bt = t;
+         bb = b;
++        best_edges = edges;
+         std::sort(good.begin(), good.end());
+         const double Tus = good[good.size() / 2];
+         if (!o.std_force) {
+@@ -608,6 +639,7 @@ private:
+       }
+     }
+     if (best > 0.3f) {
++      gated_lines = porch_levels(best_edges, bs, bt, bb) ? 64 : 0;  // measured already: no histogram either
+       sign = bs;
+       tip = bt;
+       blank = bb;
+@@ -962,14 +994,18 @@ private:
+     return sign * s / static_cast<float>(i1 - i0);
+   }
+ 
++  static constexpr float kFollow = 1.f / 16;
+   void measure_levels(double ls) {
+     const double us = 1e-6 * fs;
+     const float t = ring_mean(ls + 1.2 * us, ls + 3.6 * us);  // hsync is 4.7 us
+     const float b = ring_mean(ls + 5.8 * us, ls + 8.8 * us);  // back porch (burst averages out)
+     if (std::isnan(t) || std::isnan(b) || b - t < 0.05f) return;
+-    const float a = gated_lines < 64 ? 0.1f : 1.f / 64;
+-    tip += a * (t - tip);
+-    blank += a * (b - blank);
++    // AnalogRX: a camera's or transmitter's coupling can let the whole signal sag and rise within every field, by most
++    // of a sync's depth. The two levels move together then: that part is followed within some 16 lines, and the distance
++    // between them, which hardly ever changes, slowly as before.
++    const float a = gated_lines < 64 ? 0.1f : 1.f / 64, both = 0.5f * ((t - tip) + (b - blank));
++    tip += a * (t - tip - both) + kFollow * both;
++    blank += a * (b - blank - both) + kFollow * both;
+     thr = 0.5f * (tip + blank);
+     gated_lines++;
+   }

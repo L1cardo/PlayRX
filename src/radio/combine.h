@@ -20,6 +20,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "fuse.h"
+
 namespace arx {
 
 using cf = std::complex<float>;
@@ -33,6 +35,11 @@ public:
   void reset(double fs);
   // Another adapter: the offsets measured are forgotten too.
   void forget();
+  // Fusion (fuse.h) in place of one weight per path: takes effect with the next process()
+  void set_fusion(bool on) {
+    if (on && !_fusion) _fuse.reset();
+    _fusion = on;
+  }
   // The next process() does not follow on from the last one (the stream restarted, banks lost).
   void cut() { _cut = true; }
   // a: path A, replaced by the combined stream; b: path B (DSP thread only, like take_stats). A bank at a time.
@@ -45,6 +52,7 @@ public:
     float rescued = 0;      // ... of which the combined stream was back above it
     float coherence = 0;    // |correlation| of A and B (1 = the same signal, 0 = no relation)
     int lag = 0;               // samples path B leads path A by, as compensated (negative: A leads)
+    float fused = 0;           // how much of the stream Fusion's filters made (0: Diversity's weights throughout)
     bool lag_measured = false; // false: none has stood out yet at this sample rate
   };
   // averages since the last call (call ~1/s)
@@ -69,6 +77,8 @@ private:
     double fs = 0;
     int lag = 0;
   } _known[3];  // measured so far (40, 20 MS/s, one more)
+  bool _fusion = false;
+  Fuser _fuse;
   bool _init = false;
   cf _dca{}, _dcb{};
   double _m2a = 0, _m4a = 0, _m2b = 0, _m4b = 0;

@@ -375,7 +375,9 @@ void Receiver::worker() {
       std::memcpy(bank.data() + 8 * i, &w, 8);
     }
     m.seq = seq++;
-    _sink(bank.data(), bank.size(), m);
+    // for tests: ARX_SIM_LOSE percent of the banks never arrive, as on a PC that falls behind
+    static const double lose = std::getenv("ARX_SIM_LOSE") ? std::atof(std::getenv("ARX_SIM_LOSE")) : 0;
+    if (lose <= 0 || rng() % 10000 >= lose * 100) _sink(bank.data(), bank.size(), m);
     {
       std::lock_guard<std::mutex> l(_m);
       _st.banks++;

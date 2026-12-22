@@ -85,8 +85,8 @@ public:
   // the picture moves off it (stripes at the left edge, ghost outlines). Returns true when it changed (retune).
   bool set_offset_tuning(bool on);
   // AnalogRX: two-antenna video: true = paths A and B combined before demodulation (combine.h), false = A only.
-  // Takes effect at once (no retune).
-  void set_combine(bool on);
+  // fusion: through a short filter per path (fuse.h) instead of one weight. Takes effect at once (no retune).
+  void set_combine(bool on, bool fusion = false);
   // HD picture (steady picture, channel filter) and Sharp OSD (clean colour at sharp edges, still weave); any thread
   void set_hd(bool on) { _hd = on; }
   bool hd() const { return _hd; }
@@ -199,6 +199,8 @@ private:
     std::vector<float> d;
     std::vector<uint8_t> bad;  // sparkle repair marks (empty when it is off)
     double t_s = 0;            // when its bank arrived from USB (steady clock, s)
+    bool gap = false;          // samples were lost just before this block (decoder: FrontEnd::gap) ...
+    uint64_t lost = 0;         // ... how many (0: not known)
   };
   std::thread _decoder;
   std::mutex _dqm;
@@ -215,7 +217,7 @@ private:
   double _fe_fs = 0, _fe_shift = 0;
   std::vector<cf> _iq, _iqb;
   // two-antenna video
-  std::atomic<bool> _combine{false};
+  std::atomic<bool> _combine{false}, _fusion{false};
   std::atomic<bool> _hd{false}, _osd{false};
   bool _combine_was = false;  // DSP thread: what the last bank did (reset the combiner on a change)
   arx::Combiner _comb;
@@ -231,6 +233,7 @@ private:
   size_t _step = 0;
   int _settle = 0;
   uint64_t _cap_last_seq = 0;
+  uint64_t _dsp_last_seq = 0;  // the last bank demodulated, to spot banks lost before the next one
   std::vector<std::complex<int16_t>> _cap;
   size_t _cap_need = 0;
   double _cap_centre = 0;

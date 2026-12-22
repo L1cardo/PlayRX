@@ -290,7 +290,10 @@ void Radio::set_gain(double db) {
   _gain_db = db;
 }
 
-void Radio::set_combine(bool on) { _combine = on; }
+void Radio::set_combine(bool on, bool fusion) {
+  _fusion = fusion;
+  _combine = on;
+}
 
 void Radio::record(double seconds, const std::string &prefix) {
   std::lock_guard<std::mutex> l(_m);
@@ -453,12 +456,13 @@ void Radio::dsp_loop() {
                 _hgain_status, _hlevel_rms);
       else if (_status_ticks % 5 == 0 && _mode == Mode::Watch)
         KP_LOGI("status: watch %.1f MHz, cpu demod %.0f%% decode %.0f%%, dropped usb %llu decode %llu, restarts %llu, "
-                "%s %s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu", _watch_hz / 1e6, _load * 100, _dload * 100,
+                "%s %s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu, fields kept going %llu, gaps bridged %llu cut %llu", _watch_hz / 1e6, _load * 100, _dload * 100,
                 (unsigned long long)_dropped.load(), (unsigned long long)_ddropped.load(),
                 (unsigned long long)(_rx ? _rx->status().restarts : 0), _vstats.std_name,
                 _vstats.colour ? "colour" : "grey", _vstats.lock_recent, _fps,
                 (unsigned long long)_vstats.acquisitions, (unsigned long long)_vstats.losses,
-                (unsigned long long)_vstats.rephases);
+                (unsigned long long)_vstats.rephases, (unsigned long long)_vstats.vfree, (unsigned long long)_vstats.bridged,
+                (unsigned long long)_vstats.vgaps);
     }
   }
 }
@@ -472,6 +476,10 @@ void Radio::handle_watch(Bank &b) {
   }
   // ignore banks from before the retune
   if (std::fabs(b.centre_hz + b.shift_hz - req) > 1e3) return;
+  // banks missing before this one (dropped from the full queue when the PC fell behind, a late bank, a restart): the
+  // decoder is told, so it doesn't draw on across the hole as if the samples were continuous (which shifts the picture)
+  bool gap = false;
+  uint64_t lost = 0;  // samples at the decoder's rate, 0: not known
   if (!_fe || b.fs != _fe_fs || b.shift_hz != _fe_shift) {
     DecoderOpts o;  // AnalogRX low latency: every line to _lines
     if (_lines) o.lines = [this](const Line &l) {  // stamped with when its samples came in from USB
@@ -486,11 +494,17 @@ void Radio::handle_watch(Bank &b) {
     _fe_fs = b.fs;
     _fe_shift = b.shift_hz;
   } else if (b.gen != _fe_gen) {
+    gap = true;
     // same settings: keep the decoder; it re-phases onto the restarted stream within a few lines
     std::string why;
     if (_rx) why = _rx->status().last_fault;
     KP_LOGW("radio: stream restarted (gen %u, %s), decoder keeps going", b.gen, why.c_str());
+  } else if (b.seq != _dsp_last_seq + 1) {
+    gap = true;
+    if (b.seq > _dsp_last_seq)
+      lost = static_cast<uint64_t>(static_cast<double>((b.seq - _dsp_last_seq - 1) * (b.data.size() / 8)) * _fe->fs_demod() / b.fs);
   }
+  _dsp_last_seq = b.seq;
   _fe_gen = b.gen;
   {  // HD (steady picture, channel filter) and Sharp OSD (clean colour at sharp edges, still weave)
     PictureOpts po;
@@ -513,6 +527,7 @@ void Radio::handle_watch(Bank &b) {
   }
   _comb_seq = b.seq;
   _comb_gen = b.gen;
+  _comb.set_fusion(_fusion.load());
   if (comb) _comb.process(_iq.data(), _iqb.data(), std::min(_iq.size(), _iqb.size()));
   const int64_t tnow = now_ms();
   if (tnow - _comb_t0_ms >= 1000) {
@@ -541,12 +556,17 @@ void Radio::handle_watch(Bank &b) {
     std::lock_guard<std::mutex> l(_dqm);
     // ~26 ms behind (low latency: over 8 ms since the oldest arrived): drop the oldest (the decoder re-phases)
     const double tq = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    DBlock blk{_fe, std::move(d), std::move(bad), b.t_s, gap, lost};
     while (!_dq.empty() && (_dq.size() >= 128 || (_lowlat && tq - _dq.front().t_s > 0.008))) {
-      _dpool.push_back(std::move(_dq.front().d));
+      DBlock &old = _dq.front(), &next = _dq.size() > 1 ? _dq[1] : blk;  // the block after it carries the gap
+      const bool known = (!old.gap || old.lost) && (!next.gap || next.lost);
+      next.lost = known ? next.lost + old.lost + old.d.size() : 0;
+      next.gap = true;
+      _dpool.push_back(std::move(old.d));
       _dq.pop_front();
       _ddropped++;
     }
-    _dq.push_back(DBlock{_fe, std::move(d), std::move(bad), b.t_s});
+    _dq.push_back(std::move(blk));
   }
   _dqcv.notify_one();
 }
@@ -828,6 +848,7 @@ void Radio::decode_loop() {
     // whole pictures built on a thread of their own: low latency, and two-core decoding (a third core for them)
     cur->set_async_frames(_lowlat.load(std::memory_order_relaxed) || kp::two_core_decode_on());
     _dec_t = blk.t_s;
+    if (blk.gap) cur->gap(blk.lost);
     cur->decode(blk.d.data(), blk.d.size(), blk.bad.size() == blk.d.size() ? blk.bad.data() : nullptr);
     if (_static.load(std::memory_order_relaxed) && _statics) {
       _snow.update(cur->stats(), blk.d.size(), cur->fs_demod());
@@ -1003,7 +1024,7 @@ std::string Radio::status_json() {
     o << ",\"antennas\":{\"combine\":" << (_comb_status.on ? "true" : "false") << ",\"snr_a\":" << d.snr_a_db
       << ",\"snr_b\":" << d.snr_b_db << ",\"snr_c\":" << d.snr_c_db << ",\"b_share\":" << d.b_share
       << ",\"a_fade\":" << d.a_fade << ",\"rescued\":" << d.rescued << ",\"coherence\":" << d.coherence
-      << ",\"lag\":" << d.lag << ",\"lag_measured\":" << (d.lag_measured ? "true" : "false") << "}";
+      << ",\"fused\":" << d.fused << ",\"lag\":" << d.lag << ",\"lag_measured\":" << (d.lag_measured ? "true" : "false") << "}";
   }
   o << ",\"pilots\":[";
   const int64_t t = now_ms();

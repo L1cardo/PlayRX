@@ -11,19 +11,30 @@
 //   ['new' | 'better' | 'fixed', 'text']                    both apps
 //   ['new', 'text', 'rx']                                   Play RX only
 
+// Someone else's code (or find) in a change: thank them in that change's own line, with a link to their GitHub profile,
+// written [name](https://github.com/name). Only such links work here.
+
 // The versions on GitHub, oldest first. The two apps do not always go out together: an entry only one of them has is
 // shown as part of the other's next version.
 export const SHIPPED = {
-  rx: ['0.9.2.44', '0.9.2.55', '0.9.2.62', '0.9.2.80', '0.9.2.108', '0.9.3.01', '0.9.3.03', '0.9.3.43', '0.9.3.44', '0.9.3.45', '0.9.3.46', '0.9.3.47', '0.9.3.64', '0.9.3.65', '0.9.3.66'],
+  rx: ['0.9.2.44', '0.9.2.55', '0.9.2.62', '0.9.2.80', '0.9.2.108', '0.9.3.01', '0.9.3.03', '0.9.3.43', '0.9.3.44', '0.9.3.45', '0.9.3.46', '0.9.3.47', '0.9.3.64', '0.9.3.65', '0.9.3.66', '0.9.3.74'],
 };
 
 export const LOG = [
+  {v: '0.9.3.74', d: '2026-12-22', c: [
+    ['new', 'Fusion: a second way to use an adapter\'s two antennas. Each one is cleaned up before they are added together, which helps with a weak signal and with reflections off walls and the ground. It uses more processor than Diversity. Pick Diversity, Fusion or One antenna on the Live page, or in Settings → Receivers.'],
+    ['better', 'Analog: the picture holds still in a weak signal. When noise hides the start of a picture, it is drawn where it was due instead of jumping or going missing. Thanks to [Auburn](https://github.com/Auburn) for writing it (fpvDROID) and [Uncle-Wade](https://github.com/Uncle-Wade) for bringing it to Play RX.'],
+    ['better', 'Analog: when the PC falls behind and loses a moment of signal, the picture stays in place instead of jumping. Thanks to [Uncle-Wade](https://github.com/Uncle-Wade), whose work this is based on.'],
+    ['new', 'Record signal on analog feeds too: saves 3 seconds of the raw signal from both antennas, to help us improve the picture in a weak signal.'],
+    ['better', 'Analog: some cameras let the whole picture\'s brightness level rise and fall. The picture now holds through that in a weak signal instead of dropping out.'],
+    ['better', 'The note after an update is a larger window, with every earlier update further down.'],
+  ]},
   {v: '0.9.3.66', d: '2026-12-22', c: [
     ['new', 'TP-Link Archer T3U Plus and T3U adapters: the adapter setup installs their driver, and they are shown by name.'],
     ['fixed', 'With no feeds yet, the OBS page points to the Feeds page.', 'rx'],
   ]},
   {v: '0.9.3.65', d: '2026-12-22', c: [
-    ['fixed', 'An adapter no longer stops after about 7 minutes ("stream keeps failing: deadline" in the log). The program that runs on the adapter was out of date. Thanks to witw2 for finding it.', 'rx'],
+    ['fixed', 'An adapter no longer stops after about 7 minutes ("stream keeps failing: deadline" in the log). The program that runs on the adapter was out of date. Thanks to [witw2](https://github.com/witw2) for finding it.', 'rx'],
   ]},
   {v: '0.9.3.64', d: '2026-12-22', c: [
     ['new', 'Guided setup: on a new installation, short steps check the adapter, get a first picture (it can look for the quad\'s channel), set up the picture and show what OBS or FPV Trackside needs. Every step can be skipped. Open it any time from Settings → Guided setup.'],
@@ -33,11 +44,11 @@ export const LOG = [
     ['new', 'Settings → Picture → Static instead of No Signal: an analog feed with no signal shows the receiver\'s own static, like goggles do.'],
     ['new', 'Settings → Picture → Sharper feeds: less compression to the app and to OBS on the same PC.'],
     ['new', 'Settings → Picture → HDZero clean-up: stray wrong squares are repaired, without adding delay.'],
-    ['new', 'HDZero 1080p30, and 16:9 HDZero cameras are recognised by themselves.'],
+    ['new', 'HDZero 1080p30, and 16:9 HDZero cameras are recognised by themselves. Thanks to [Auburn](https://github.com/Auburn), whose decoder (fpvDROID) does this.'],
     ['new', 'A warning on every page when Windows Update has put its Wi-Fi driver on an adapter.'],
     ['new', 'What\'s new: each release and what changed in it, shown once after an update. Open it any time from the side menu, or by clicking the version number at the top.'],
-    ['better', 'HDZero: a new decoder that corrects for the adapter\'s own filter, holds on in weak signal and uses both antennas (with Diversity on). Far fewer wrong squares in the picture.'],
-    ['better', 'Analog: an adapter\'s two antennas are lined up exactly before they are combined.'],
+    ['better', 'HDZero: a new decoder that corrects for the adapter\'s own filter, holds on in weak signal and uses both antennas (with Diversity on). Far fewer wrong squares in the picture. Thanks to [Auburn](https://github.com/Auburn), whose decoder it is (fpvDROID, built on [gilankpam](https://github.com/gilankpam)\'s).'],
+    ['better', 'Analog: an adapter\'s two antennas are lined up exactly before they are combined. Thanks to [Auburn](https://github.com/Auburn) for the method (fpvDROID).'],
     ['better', '16:9 cameras keep every line of the picture, and stay 16:9 while the signal is weak or lost.'],
     ['better', 'Adapters & scan has a step-by-step guide for an adapter that stopped working after a Windows update: check the driver, remove the wrong one, set the adapter up again. Each command has a Copy button.'],
     ['better', 'Labels on the Live feeds are easier to read over a bright or noisy picture.'],
@@ -58,7 +69,7 @@ export const LOG = [
   {v: '0.9.3.43', d: '2026-12-04', c: [
     ['new', 'OBS on / off in the top bar: blanks the OBS sources and stops their video when you are not streaming.'],
     ['new', 'The Log page shows where the processor time goes, feed by feed.'],
-    ['new', 'HDZero: set a feed\'s System to HDZero to receive an HDZero video transmitter on Raceband.'],
+    ['new', 'HDZero: set a feed\'s System to HDZero to receive an HDZero video transmitter on Raceband. Thanks to [gilankpam](https://github.com/gilankpam) for the decoder (kepyur).'],
     ['new', '16:9 analog cameras: Picture on each feed is Auto, 4:3 or 16:9. Auto follows the camera\'s own widescreen signal.'],
     ['new', 'A 16:9 camera fills the whole frame of its FPV Trackside stream and of the low latency window.'],
     ['better', 'Each feed is its own card, so nothing is cut off on a smaller window.', 'rx'],
@@ -82,7 +93,7 @@ export const LOG = [
   {v: '0.9.2.108', d: '2026-11-26', c: [
     ['new', 'HD button on the Live page: still parts of the picture settle down, and there is less noise near the edge of range.'],
     ['new', 'Settings → Picture → Sharp OSD: crisper on-screen text with no coloured fringes and no added delay.'],
-    ['new', 'USB 3 recovery (Settings → Receivers): an adapter whose USB link locks up is freed in place instead of being restarted. Thanks to Auburn for finding the fix.'],
+    ['new', 'USB 3 recovery (Settings → Receivers): an adapter whose USB link locks up is freed in place instead of being restarted. Thanks to [Auburn](https://github.com/Auburn) for finding the fix.'],
     ['new', 'USB check (Settings → Receivers): 20 seconds of every adapter\'s stream, as a report you can copy.'],
   ]},
   {v: '0.9.2.80', d: '2026-11-23', c: [
@@ -130,7 +141,7 @@ export const LOG = [
     ['new', 'Each feed as a camera in Windows, for Discord, OBS and others.'],
   ]},
   {v: '0.9.1', d: '2026-11-16', c: [
-    ['new', 'Analog 5.8 GHz video from RTL8812BU USB Wi-Fi adapters, one feed for each, in the app and in OBS.'],
+    ['new', 'Analog 5.8 GHz video from RTL8812BU USB Wi-Fi adapters, one feed for each, in the app and in OBS. Built on the work of [gilankpam](https://github.com/gilankpam) (kepyur, the video decoder), [snokvist](https://github.com/snokvist) (wifi-sdr, the adapter\'s raw signal) and [OpenIPC](https://github.com/OpenIPC) (devourer, the adapter\'s driver): thank you.'],
   ]},
 ];
 

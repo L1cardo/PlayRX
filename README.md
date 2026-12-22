@@ -18,7 +18,8 @@ OBS, in FPV Trackside and (on Windows) as webcams for other programs, and it can
 ## At a glance
 
 - Up to **8 feeds** at once, analog or **HDZero**, each with its own adapter
-- **Diversity:** both antennas of each adapter combined into one cleaner picture
+- **Diversity or Fusion:** both antennas of each adapter combined into one cleaner picture. Fusion also cleans up each
+  antenna first, for a weak signal or one that reflects off walls and the ground
 - **Low latency mode:** each line drawn the moment it arrives (Windows)
 - **Recording** to MP4 with one button
 - Ready for **OBS** and **FPV Trackside**, and as **webcams** for Discord, Zoom and others
@@ -72,7 +73,7 @@ Set a feed's **System** to **HDZero** on the Feeds page.
 - It takes about one processor core per feed, and always runs the adapter at 40 MS/s, so it needs a good USB 3 port.
 - **HDZero clean-up** (Settings → Picture) repairs the stray wrong squares that weak signal leaves in the picture.
 - The decoder is new and has mostly been tested on recordings. If something looks wrong, press **Record signal** on the
-  feed and tell us on the [Discord](https://discord.gg/CyraVUs38j).
+  Feeds page and tell us on the [Discord](https://discord.gg/CyraVUs38j).
 
 ### Recording
 
@@ -102,7 +103,7 @@ The usual choices are already set. None of these adds a frame of delay.
 | Setting | Where | What it does | At first |
 |---|---|---|---|
 | **HD** | Live page | A steadier picture, with less noise near the edge of range. About a fifth of a core per feed | Off |
-| **Diversity** | Settings → Receivers | Combines both antennas of each adapter | On |
+| **Diversity / Fusion** | Live page, Settings → Receivers | Combines both antennas of each adapter. Fusion helps more in a weak or reflected signal and uses up to a fifth of a core per adapter; Diversity about a tenth. Or one antenna | Diversity |
 | **Sharp OSD**, **Clean OSD edges** | Settings → Picture | Crisper on-screen text without coloured fringes | On |
 | **Smooth lines** | Settings → Picture | Smooth diagonals, no shimmer | On |
 | **Sharper feeds** | Settings → Picture | Less compression to the app and to OBS on the same PC | On |
@@ -135,7 +136,7 @@ The usual choices are already set. None of these adds a frame of delay.
 - **USB 3**, one port per adapter. At USB 2 an adapter cannot stream fast enough for video. Each needs up to about
   160 MB/s, so plan on at most about two adapters per USB 3 controller. On a Mac or with a hub, use a good
   USB 3 hub: a marginal one drops the adapter back to USB 2 (a black picture).
-- **Antennas:** fit a 5.8 GHz antenna to both connectors of each adapter, as Diversity uses both.
+- **Antennas:** fit a 5.8 GHz antenna to both connectors of each adapter, as Diversity and Fusion use both.
 
 ## Troubleshooting
 
@@ -160,7 +161,7 @@ up or the log shows `decode` near 100%:
 - **Settings → Receivers → Spread decoding over more cores:** each feed's work shared across more of the
   processor's cores instead of one doing most of it. The same picture.
 - A laptop: keep it on its **charger**, and set Windows **Power mode** to **Best performance**.
-- Turn off **HD**, then **Diversity**, if it still struggles (each takes processor time). HDZero feeds take the most: about
+- Turn off **HD**, then change **Fusion** to **Diversity**, or to **One antenna**, if it still struggles (each takes processor time). HDZero feeds take the most: about
   a core each.
 - **The processor's power limit.** Many small PCs and laptops let the processor boost for the first half minute
   or so, then hold it to a low long-term power limit: an Intel N100 mini PC, for example, drops from 15 W to 9 W
@@ -307,6 +308,10 @@ Play RX is built on [kepyur](https://github.com/gilankpam/kepyur), which does th
 [wifi-sdr](https://github.com/gilankpam/wifi-sdr) and [devourer](https://github.com/OpenIPC/devourer). Its HDZero decoder and
 much of its USB 3 recovery come from [fpvDROID](https://github.com/Auburn/fpvDROID) by Auburn.
 
+Thank you to [gilankpam](https://github.com/gilankpam) (kepyur), [snokvist](https://github.com/snokvist) (most of wifi-sdr,
+the adapter's raw signal), [OpenIPC](https://github.com/OpenIPC) (devourer), [Auburn](https://github.com/Auburn) (fpvDROID) and
+[Uncle-Wade](https://github.com/Uncle-Wade), who brought fpvDROID's steady fields in a weak signal to Play RX.
+
 Play RX is free software under the **GNU General Public License, version 2** ([LICENSE](LICENSE)), as required by
 wifi-sdr and devourer, which it is built on. It comes with no warranty. Built with:
 
@@ -314,7 +319,7 @@ wifi-sdr and devourer, which it is built on. It comes with no warranty. Built wi
 |---|---|
 | [kepyur](https://github.com/gilankpam/kepyur) (decoder, radio) | GPL-2.0 |
 | [wifi-sdr](https://github.com/gilankpam/wifi-sdr) (raw samples from the adapter) | GPL-2.0-only |
-| [fpvDROID](https://github.com/Auburn/fpvDROID) (HDZero decoder, USB 3 recovery, antenna alignment) | GPL-2.0 |
+| [fpvDROID](https://github.com/Auburn/fpvDROID) (HDZero decoder, USB 3 recovery, antenna alignment, steady fields in a weak signal) | GPL-2.0 |
 | [devourer](https://github.com/OpenIPC/devourer) (userspace Realtek USB driver) | GPL-2.0 |
 | [libusb](https://libusb.info) | LGPL-2.1 |
 | [libwdi](https://github.com/pbatard/libwdi) (driver setup in the Windows installer) | LGPL-3.0 |

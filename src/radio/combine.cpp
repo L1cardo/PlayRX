@@ -23,7 +23,9 @@ constexpr int kLagApart = 4;
 void Combiner::reset(double fs) {
   Known known[std::size(_known)];
   std::copy(std::begin(_known), std::end(_known), known);
+  const bool fusion = _fusion;
   *this = Combiner{};
+  _fusion = fusion;
   std::copy(std::begin(known), std::end(known), _known);
   _fs = fs;
   for (const Known &k : _known)
@@ -32,7 +34,9 @@ void Combiner::reset(double fs) {
 
 void Combiner::forget() {
   const double fs = _fs;
+  const bool fusion = _fusion;
   *this = Combiner{};
+  _fusion = fusion;
   _fs = fs;
 }
 
@@ -183,6 +187,8 @@ void Combiner::block(cf *a, const cf *b, size_t n) {
   const cf wa_new(static_cast<float>(wa / tot), 0.f);
   const cf wb_new(static_cast<float>(wb / tot * rot.real()), static_cast<float>(wb / tot * rot.imag()));
   // combine, the weights moving linearly from the last block's to this one's
+  if (_fusion) _fuse.block(a, b, n, _dca, _dcb, wa_new, wb_new);
+  else {
   const cf dwa = (wa_new - _wa) / static_cast<float>(n), dwb = (wb_new - _wb) / static_cast<float>(n);
   cf ua = _wa, ub = _wb;
   for (size_t i = 0; i < n; i++) {
@@ -190,6 +196,7 @@ void Combiner::block(cf *a, const cf *b, size_t n) {
     ub += dwb;
     const cf x = a[i] - _dca, y = b[i] - _dcb;
     a[i] = ua * x + ub * y;
+  }
   }
   _wa = wa_new;
   _wb = wb_new;
@@ -212,6 +219,7 @@ Combiner::Stats Combiner::take_stats() {
   Stats s;
   s.lag = _lag;
   s.lag_measured = _lag_measured;
+  if (_fusion) s.fused = _fuse.take_share();
   if (_nb == 0) return s;
   auto db = [](double v) { return static_cast<float>(10 * std::log10(std::max(v, 1e-10))); };
   s.snr_a_db = db(_sa / _nb);

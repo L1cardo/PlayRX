@@ -66,15 +66,22 @@ const statePill = s => {
 function abInfo(p) {
   const d = p.ab;
   if (!d || !d.on) return '<span class="faint">Off</span>';
-  if (d.snr_a <= -99) return '<span class="faint">On</span>';
-  if (d.snr_a < 0 && d.snr_b < 0) return '<span class="faint">On · no signal</span>';
+  const fu = S.settings.antennas === 'fusion' && p.system !== 'hdzero';
+  if (d.snr_a <= -99) return `<span class="faint">On</span>`;
+  if (d.snr_a < 0 && d.snr_b < 0) return `<span class="faint">On · no signal</span>`;
   const share = Math.round(d.b_share * 100);
   const gain = d.snr_c - Math.max(d.snr_a, d.snr_b);
-  const tip = `A ${d.snr_a.toFixed(1)} dB, B ${d.snr_b.toFixed(1)} dB, combined ${d.snr_c.toFixed(1)} dB SNR · A faded ${(d.a_fade * 100).toFixed(0)}% of the time${d.a_fade > 0 ? `, ${Math.round(d.rescued * 100)}% of that rescued by B` : ''}`;
+  const tip = `A ${d.snr_a.toFixed(1)} dB, B ${d.snr_b.toFixed(1)} dB, combined ${d.snr_c.toFixed(1)} dB SNR · A faded ${(d.a_fade * 100).toFixed(0)}% of the time${d.a_fade > 0 ? `, ${Math.round(d.rescued * 100)}% of that rescued by B` : ''}${fu ? ` · Fusion at work ${Math.round((d.fused || 0) * 100)}% (less on a clean signal)` : ''}`;
   const cls = d.coherence < 0.1 && d.snr_b < 0 ? 'pill-warn' : 'pill-good';
   const txt = d.coherence < 0.1 && d.snr_b < 0 ? 'B hears nothing' : `B ${share}% · +${Math.max(0, gain).toFixed(1)} dB`;
   return `<span class="pill ${cls}" title="${esc(tip)}">${txt}</span>`;
 }
+// Record signal: how long. Analog at 20 MS/s gets more, to catch a picture breaking up; the rest is twice the data
+const recSecs = p => p.system === 'hdzero' || S.settings.msps === 40 ? 1 : 3;
+// How an adapter's two antennas are used (settings antennas): the Live page and Settings → Receivers
+const ANT_OPTIONS = '<option value="diversity">Diversity</option><option value="fusion">Fusion</option><option value="off">One antenna</option>';
+const antToast = () => ({diversity: 'Diversity: both antennas combined', fusion: 'Fusion: both antennas cleaned up and combined', off: 'One antenna: antenna A only'})[S.settings.antennas]
+  + (S.settings.diversity && !isRx() ? '. Timing uses Best of A/B' : '');
 const usedSlots = () => (S.state ? S.state.slots.filter(s => s.used) : []);
 const raceOf = n => S.race?.pilots[n - 1];
 
@@ -241,11 +248,13 @@ $('#obs-src').onclick = async () => {
     renderObsSwitch();
   } catch { toast('Could not switch the OBS pages'); }
 };
-// the Discord link: in the app window it opens in the system browser (a browser just opens a new tab)
-$('#nav-discord').addEventListener('click', e => {
-  if (!window.arxOpenExternal) return;
+// links to other sites (Discord, the GitHub profiles in What's new): in the app window they open in the system browser
+// (a browser just opens a new tab)
+document.addEventListener('click', e => {
+  const a = window.arxOpenExternal && e.target.closest?.('a[href^="https://"]');
+  if (!a || a.origin === location.origin) return;
   e.preventDefault();
-  window.arxOpenExternal(e.currentTarget.href);
+  window.arxOpenExternal(a.href);
 });
 addEventListener('keydown', e => {
   if (e.key === 'F11') { e.preventDefault(); immersive(); }
@@ -301,9 +310,10 @@ views.live = (el, arg) => {
   let focus = Number(arg) || 0, fsFocus = false;  // fsFocus: a tile's full-screen button chose the feed shown alone
   el.innerHTML = `
     <div class="view-head"><h1>Live</h1><span class="sub" id="live-sub"></span><div class="spacer"></div>
-      <span class="faint">Click a feed to show it alone · F11 full screen</span>
+      <span class="faint live-hint">Click a feed to show it alone · F11 full screen</span>
       <button class="btn hidden" id="live-rec"><i class="rec-dot"></i><span></span></button>
       <button class="btn hidden" id="live-ll" title="Low latency: the feed you clicked (or the first) in its own window, each line drawn the moment it arrives instead of a whole picture at a time. F11 or double-click in that window for full screen: the lowest latency."><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" style="vertical-align:-3px;margin-right:4px"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg><span>Low latency</span></button>
+      <select class="select" id="live-ant" aria-label="Antennas" title="How each adapter's two antennas make the picture, on every feed.&#10;Diversity: both added together, the stronger one counting for more.&#10;Fusion: each is cleaned up first, for a weak signal or reflections off walls and the ground. Uses more processor.&#10;One antenna: antenna A only.">${ANT_OPTIONS}</select>
       <button class="btn" id="live-hd" title="HD picture on every feed: a steady picture (still parts like OSD text and sky settle down) and less noise near the edge of range. Adds no delay. Highlighted when on. Costs about a fifth of a CPU core per feed. (Sharp OSD is in Settings → Picture.)">HD</button>
       <span class="faint hidden" id="live-llstat" title="In the app: from a line arriving over USB to the moment it is handed to the display (average · worst in the last second). Add the display's own scan-out: about half a refresh (8 ms at 60 Hz, 2 ms at 240 Hz)."></span>
       <label class="row tight hidden" id="live-llsolo" title="While low latency is on, the other feeds stop decoding (their timing and pictures too), so the low latency feed has the PC to itself. They come back when low latency ends."><input type="checkbox" class="switch"><span class="faint">Pause other feeds</span></label>
@@ -332,6 +342,21 @@ views.live = (el, arg) => {
       hdUpdate();
     } catch { toast('Could not change HD'); }
   };
+  // Diversity, Fusion or one antenna, for every feed (settings antennas)
+  const antSel = $('#live-ant', el);
+  antSel.onchange = async () => {
+    const v = antSel.value;
+    antSel.blur();
+    try {
+      S.settings = await post('/api/settings', {antennas: v});
+      toast(antToast());
+    } catch { toast('Could not change the antennas'); }
+    antUpdate();
+  };
+  function antUpdate() {
+    antSel.classList.toggle('hidden', !!(S.settings.node_mode || S.settings.timing_only));  // no pictures here
+    if (document.activeElement !== antSel && antSel.value !== S.settings.antennas) antSel.value = S.settings.antennas;
+  }
   // Record: starts and stops the DVR for every feed; while it records, the time recorded so far
   const recBtn = $('#live-rec', el);
   let recAt = {s: 0, t: 0, go: false};  // the last count from the app, and when it came: the button counts on from there
@@ -496,6 +521,7 @@ views.live = (el, arg) => {
     recUpdate();
     llUpdate();
     hdUpdate();
+    antUpdate();
     $('#live-sub', el).textContent = slots.length ? `${slots.length} ${isRx() ? 'feed' : 'pilot'}${slots.length > 1 ? 's' : ''}` : '';
     const want = new Set(slots.map(s => s.slot));
     for (const [n, t] of tiles) if (!want.has(n)) { t.remove(); tiles.delete(n); }
@@ -648,14 +674,14 @@ views.pilots = el => {
               <option value="0" ${p.pilot_id ? '' : 'selected'}>Guest</option></select>
               ${p.pilot_id ? '' : `<input class="input" data-k="name" value="${esc(p.name)}" maxlength="40" placeholder="Guest name">`}`}</div></div>
           <div class="sl-state" data-k="state"></div>
-          <div class="sl-acts">${p.system === 'hdzero' ? `<button class="btn btn-sm btn-ghost" data-act="record" title="Save 1 second of this slot's raw radio signal (about 320 MB) to the rec folder. For an HDZero quad that doesn't show a picture (90 fps mode, for example): send us the files so we can teach the decoder its format.">Record signal</button>` : ''}<button class="btn btn-sm" data-act="remove" title="Remove from slot ${p.slot}">Remove</button></div></div>
+          <div class="sl-acts">${p.video ? '' : `<button class="btn btn-sm btn-ghost" data-act="record" title="Save ${recSecs(p)} second${recSecs(p) === 1 ? '' : 's'} of this slot's raw radio signal from both antennas (${recSecs(p) === 1 ? 'about 320' : 'about 480'} MB) to the rec folder. ${p.system === 'hdzero' ? 'For an HDZero quad that doesn&#39;t show a picture, for example: send us the files so we can teach the decoder its format.' : 'Press it while the picture is breaking up: the files let us compare ways of cleaning it up on your own signal.'}">Record signal</button>`}<button class="btn btn-sm" data-act="remove" title="Remove from slot ${p.slot}">Remove</button></div></div>
         <div class="sl-body">
           <section class="sl-sec sl-radio"><div class="rc-sec-h">Radio</div><div class="sl-grid">
             ${fld('System', `<select class="select" data-k="system"><option value="analog" ${p.system === 'hdzero' ? '' : 'selected'}>Analog</option><option value="hdzero" ${p.system === 'hdzero' ? 'selected' : ''}>HDZero</option></select>`, 'The video system the pilot flies. HDZero: Raceband channels only, decoded at 40 MS/s (about one CPU core per HDZero pilot).')}
             ${fld('Channel', `<select class="select" data-k="mhz">${channelOptions(p.mhz, p.channel, p.system === 'hdzero')}</select>`)}
             ${fld('Video', `<select class="select" data-k="video">${videoOpts(p)}</select>`, 'Video from the adapter, or from a USB video receiver / capture card (set its channel on the receiver itself). With USB video the adapter only times laps (none needed with RotorHazard).')}
             ${fld('Adapter', `<select class="select" data-k="adapter">${adapterOpts(p)}</select>`, 'Which adapter this slot uses. Auto: whichever is free. Name adapters on Adapters &amp; scan.')}
-            ${fld('Diversity', '<span class="sl-val" data-k="abinfo"></span>', 'Settings → Diversity: both antennas combined')}
+            ${fld('<span data-k="abhow">Diversity</span>', '<span class="sl-val" data-k="abinfo"></span>', 'Both antennas used together: Diversity or Fusion, chosen on the Live page')}
             ${fld('Picture', `<select class="select" data-k="shape"><option value="0" ${p.shape ? '' : 'selected'}>Auto</option><option value="1" ${p.shape === 1 ? 'selected' : ''}>4:3</option><option value="2" ${p.shape === 2 ? 'selected' : ''}>16:9</option></select>`, 'The camera&#39;s picture shape. 16:9: a 16:9 camera squeezes its picture into the 4:3 frame; it is shown 16:9 with black bars above and below, in the same box. Auto: 16:9 when the camera sends the widescreen signal (PAL WSS / NTSC ID-1; HDZero transmitters always say). Many analog FPV cameras don&#39;t: then pick 16:9.')}
             ${rx ? fld('Gain', `<div class="row tight" style="flex-wrap:nowrap"><input class="input num" data-k="gain" type="number" min="0" max="45" step="1" value="${p.gain_db < 0 ? 30 : p.gain_db}" style="width:64px"><span class="faint">dB</span><button class="btn btn-sm btn-ghost" data-act="autogain" title="Set from the strongest signal of the last 20 s">Auto</button></div>`) : ''}
           </div></section>
@@ -675,6 +701,8 @@ views.pilots = el => {
       const gl = p.glitches, gh = statePill(p) + (p.video_error || p.video_format ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px;max-width:260px;white-space:normal">${esc(p.video_error || p.video_format)}</div>` : '') + (p.share_note ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px;max-width:260px;white-space:normal">${esc(p.share_note)}</div>` : '') + (gl && (gl.restarts || gl.rephases || gl.lost) ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px" title="Since the adapter opened. USB restarts: the stream paused and restarted. Re-syncs: the picture jumped and the decoder caught up. Lost: the picture was lost and found again. Each shows as a brief tear or roll.">USB restarts ${gl.restarts} · re-syncs ${gl.rephases}${gl.lost ? ` · lost ${gl.lost}` : ''}</div>` : '');
       const sc = tr.querySelector('[data-k=state]');
       if (sc.innerHTML !== gh) sc.innerHTML = gh;
+      const how = tr.querySelector('[data-k=abhow]'), hw = S.settings.antennas === 'fusion' && p.system !== 'hdzero' ? 'Fusion' : 'Diversity';
+      if (how.textContent !== hw) how.textContent = hw;
       const ai = tr.querySelector('[data-k=abinfo]'), h = abInfo(p);
       if (ai.innerHTML !== h) ai.innerHTML = h;
       const ao = tr.querySelector('[data-k=shape] option[value="0"]'), at = p.wide_signal === 1 ? 'Auto · 16:9' : p.wide_signal === 0 ? 'Auto · 4:3' : 'Auto';
@@ -742,9 +770,10 @@ views.pilots = el => {
       setTimeout(pollState, 300);
     }
     if (b.dataset.act === 'record') {
-      // 1 s of raw IQ (both antennas, 40 MS/s: ~160 MB each) -> rec\pilotN-<time>.cs16 / _b.cs16 / .json, then show the folder
+      // raw IQ of both antennas (40 MS/s: ~160 MB a second each, 20 MS/s half of that) -> rec\pilotN-<time>.cs16 / _b.cs16 / .json, then show the folder
       let r;
-      try { r = await post(`/api/record/${n}`, {seconds: 1}); } catch { toast(`Slot ${n}: the adapter isn't receiving yet`); return; }
+      const secs = recSecs(p);
+      try { r = await post(`/api/record/${n}`, {seconds: secs}); } catch { toast(`Slot ${n}: the adapter isn't receiving yet`); return; }
       b.disabled = true;
       b.textContent = 'Recording…';
       setTimeout(async () => {
@@ -752,7 +781,7 @@ views.pilots = el => {
         b.textContent = 'Record signal';
         toast(`Slot ${n}: signal saved as ${String(r.file).split('/').pop()} (+ _b.cs16 and .json) in ${r.folder}`);
         try { await post('/api/record/open'); } catch {}
-      }, 4000);
+      }, 3000 + 1000 * secs);
     }
     if (b.dataset.act === 'remove' && confirm(`Remove ${p.name} from slot ${n}?`)) {
       try { await post(`/api/pilots/${n}/remove`); } catch { toast('Wait until the adapter has finished opening'); }
@@ -915,7 +944,7 @@ views.obs = el => {
 };
 
 const SETTINGS_SECTIONS = [
-  ['receivers', 'Receivers', 'Bands, sample rate, Diversity, tuning', ''],
+  ['receivers', 'Receivers', 'Bands, sample rate, Diversity / Fusion, tuning', ''],
   ['picture', 'Picture', 'Smooth lines, OSD edges, sparkle repair, comb filter', ''],
   ['obs', 'Video out', 'FPV Trackside, cameras', ''],
   ['dvr', 'Recording', 'The DVR: folder, quality, disk limit', ''],
@@ -942,11 +971,14 @@ views.settings = (el, arg) => {
         <b>40 MS/s</b>: ~35 MHz, more margin for off-frequency VTXs, but needs a USB port that never pauses more than ~0.2 ms;
         on many Windows PCs it drops out about once a second. Applies to every receiver straight away.</div></div>
         <select class="select" data-s="msps"><option value="20">20 MS/s</option><option value="40">40 MS/s</option></select></div>
-      <div class="setting"><div><div class="setting-t">Diversity</div>
-        <div class="setting-d">Video from both of each adapter's antennas, like diversity goggles: A and B are combined into one
-        cleaner picture, so a fade on one antenna is covered by the other. Fit two video antennas to every adapter.
-        Costs about 10% of a CPU core per adapter. Applies to every receiver straight away.</div></div>
-        <input type="checkbox" class="switch" data-s="diversity"></div>
+      <div class="setting"><div><div class="setting-t">Diversity / Fusion</div>
+        <div class="setting-d">Video from both of each adapter's antennas. <b>Diversity</b>: A and B are added into one cleaner
+        picture, so a fade on one antenna is covered by the other. <b>Fusion</b>: each antenna is also cleaned up first, which
+        helps a weak signal and one that reflects off walls or the ground; on a strong signal it steps back by itself.
+        <b>One antenna</b>: antenna A only. Fit two video antennas to every adapter for the first two. HDZero combines
+        both antennas in its own way with either. Also on the Live page.
+        CPU per adapter: Diversity about 10% of a core, Fusion up to 20%. Applies to every receiver straight away.</div></div>
+        <select class="select" data-s="antennas" data-t="str">${ANT_OPTIONS}</select></div>
       <div class="setting"><div><div class="setting-t">Tune beside the channel</div>
         <div class="setting-d">Each adapter tunes about 4 MHz to one side of its pilot's channel. Its chip filters out whatever
         sits at the very centre of its tuning, and on the channel itself that is the picture's black level: the result is
@@ -1009,7 +1041,7 @@ views.settings = (el, arg) => {
       <div class="setting"><div><div class="setting-t">Sparkle repair</div>
         <div class="setting-d">For a weak picture on a single antenna: the white and black sparkles (where the signal slips for an instant)
         are patched over from the picture either side, and a badly broken line is redrawn from the lines above and below it.
-        Little to gain with Diversity on or a strong signal: leave it off there. Adds no delay. Applies straight away.</div></div>
+        Little to gain with Diversity or Fusion on, or a strong signal: leave it off there. Adds no delay. Applies straight away.</div></div>
         <input type="checkbox" class="switch" data-s="repair"></div>
       <div class="setting"><div><div class="setting-t">Comb filter (NTSC)</div>
         <div class="setting-d">Separates colour from brightness using the line before: no echo rings after edges. Off: the classic
@@ -1174,7 +1206,7 @@ views.settings = (el, arg) => {
   });
   const offCam = onState(camShow);
   camShow();
-  $('[data-s=diversity]', el).addEventListener('change', e => toast(e.target.checked ? 'Diversity on: both antennas on every adapter' : 'Diversity off: antenna A only'));
+  $('[data-s=antennas]', el).addEventListener('change', e => { const v = e.target.value; setTimeout(() => S.settings.antennas === v && toast(antToast()), 400); });
   usbCheck(el);
   // ---- Recording (DVR)
   const dvrShow = async () => {
@@ -1360,9 +1392,11 @@ function perfCard(el) {
 // ---------------------------------------------------------------- What's new: every version (web/changelog.js)
 const NEWS_KIND = {new: ['New', 'pill-good'], better: ['Better', 'pill-accent'], fixed: ['Fixed', 'pill-warn']};
 const newsApp = () => (isRx() ? 'rx' : 'league');
+// (a change's text; [name](https://github.com/name) in it: whoever is thanked, a link that opens in the browser)
+const newsText = t => esc(t).replace(/\[([^\]]+)\]\((https:\/\/github\.com\/[\w-]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
 const newsRows = list => list.map(e => `<section class="news-v"><div class="news-h"><b>${esc(e.v)}</b><span>${
   new Date(e.d + 'T12:00').toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'})}</span></div>
-  <ul>${e.c.map(([k, t]) => `<li><span class="pill plain ${NEWS_KIND[k][1]}">${NEWS_KIND[k][0]}</span><span>${esc(t)}</span></li>`).join('')}</ul></section>`).join('');
+  <ul>${e.c.map(([k, t]) => `<li><span class="pill plain ${NEWS_KIND[k][1]}">${NEWS_KIND[k][0]}</span><span>${newsText(t)}</span></li>`).join('')}</ul></section>`).join('');
 views.news = el => {
   const all = logFor(newsApp()), ver = S.state?.version || '';
   el.innerHTML = `<div class="view-head"><h1>What's new</h1><span class="muted">${ver ? 'You have ' + esc(ver) : ''}</span><div class="spacer"></div>
@@ -1377,7 +1411,8 @@ views.news = el => {
   show();
   return {};
 };
-// After an update: what changed since the version last seen on this computer. It comes back at every start until it
+// After an update: every version up to this one in a window that scrolls, what is new since the version last seen on
+// this computer first, then the earlier updates. It comes back at every start until it
 // is closed; closing it is kept by the app (seen_version), so it stays away until the next update.
 async function newsNote() {
   let ver = S.state?.version, seen = S.settings?.seen_version;
@@ -1388,24 +1423,23 @@ async function newsNote() {
     seen = S.settings?.seen_version;
   }
   if (!ver || !seen) return;
-  const list = logFor(newsApp()).filter(e => cmpVer(e.v, seen) > 0 && cmpVer(e.v, ver) <= 0);
-  if (!list.length) return;
+  const all = logFor(newsApp()).filter(e => cmpVer(e.v, ver) <= 0), fresh = all.filter(e => cmpVer(e.v, seen) > 0), old = all.slice(fresh.length);
+  if (!fresh.length) return;
   const bg = document.createElement('div');
   bg.className = 'ask-bg';
   bg.innerHTML = `<div class="ask news-note" role="dialog" aria-modal="true" aria-label="What's new"><h3>What's new in ${esc(S.state.product || '')} ${esc(ver)}</h3>
-    <div class="news" tabindex="0">${newsRows(list)}</div>
-    <div class="row news-foot"><button class="btn btn-ghost" data-n="all">All versions</button><button class="btn btn-primary" data-n="ok">Got it</button></div></div>`;
-  const close = async all => {
+    <div class="news" tabindex="0">${newsRows(fresh)}${old.length ? '<div class="news-old">Earlier updates</div>' + newsRows(old) : ''}</div>
+    <div class="row news-foot"><span class="faint">Always here under What's new in the menu</span><div class="spacer"></div><button class="btn btn-primary" data-n="ok">Got it</button></div></div>`;
+  const close = async () => {
     bg.remove();
     document.removeEventListener('keydown', key, true);
-    if (all) location.hash = '#/news';
     try { S.settings = await post('/api/settings', {seen_version: ver}); } catch { /* shown again next time */ }
   };
-  const key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(false); } };
-  bg.addEventListener('click', e => { const b = e.target.closest('[data-n]'); if (b) close(b.dataset.n === 'all'); });
+  const key = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  bg.addEventListener('click', e => { if (e.target.closest('[data-n]')) close(); });
   document.addEventListener('keydown', key, true);
   document.body.append(bg);
-  $('[data-n=ok]', bg).focus();
+  $('.news', bg).focus();  // (arrow keys and Page Down scroll it)
 }
 
 // ---- Guided setup: opens on a new installation's first start (setting setup_done), and again from Settings.
