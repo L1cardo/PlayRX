@@ -14,10 +14,13 @@
 // The versions on GitHub, oldest first. The two apps do not always go out together: an entry only one of them has is
 // shown as part of the other's next version.
 export const SHIPPED = {
-  rx: ['0.9.2.44', '0.9.2.55', '0.9.2.62', '0.9.2.80', '0.9.2.108', '0.9.3.01', '0.9.3.03', '0.9.3.43', '0.9.3.44', '0.9.3.45', '0.9.3.46', '0.9.3.47', '0.9.3.64'],
+  rx: ['0.9.2.44', '0.9.2.55', '0.9.2.62', '0.9.2.80', '0.9.2.108', '0.9.3.01', '0.9.3.03', '0.9.3.43', '0.9.3.44', '0.9.3.45', '0.9.3.46', '0.9.3.47', '0.9.3.64', '0.9.3.65'],
 };
 
 export const LOG = [
+  {v: '0.9.3.65', d: '2026-12-22', c: [
+    ['fixed', 'An adapter no longer stops after about 7 minutes ("stream keeps failing: deadline" in the log). The program that runs on the adapter was out of date. Thanks to witw2 for finding it.', 'rx'],
+  ]},
   {v: '0.9.3.64', d: '2026-12-22', c: [
     ['new', 'Guided setup: on a new installation, short steps check the adapter, get a first picture (it can look for the quad\'s channel), set up the picture and show what OBS or FPV Trackside needs. Every step can be skipped. Open it any time from Settings → Guided setup.'],
     ['new', 'Recording: the Record button on the Live page saves every feed as MP4 files, with a timer. Nothing is recorded until you press it. Folder, quality and disk limit are in Settings → Recording.', 'rx'],
