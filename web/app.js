@@ -100,7 +100,7 @@ const chosen = select => ({channel: select.value, mhz: Number(select.selectedOpt
 // shows at USB 2, "too slow", and never opens. A banner says so on every page; the steps are on the Adapters page.
 // The steps are README.md's "Adapter stopped working after a Windows update": change both together. inf: this PC's
 // driver file when the app has found it, else the placeholder oemNN.inf.
-const DRV_SEE = "Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceID -match 'VID_0BDA&PID_B812|VID_2357&PID_0115' | Format-List DeviceName, DriverProviderName, DriverVersion, InfName";
+const DRV_SEE = "Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceID -match 'VID_0BDA&PID_B812|VID_2357&PID_(0115|012D|0138)' | Format-List DeviceName, DriverProviderName, DriverVersion, InfName";
 const DRV_FIND = "pnputil /enum-drivers | Select-String -Context 1,5 'netrtwlanu'";
 const drvUses = inf => `Get-CimInstance Win32_PnPSignedDriver | Where-Object InfName -eq '${inf}' | Format-List DeviceName, DeviceID`;
 const drvDelete = inf => `pnputil /delete-driver ${inf} /uninstall /force`;
@@ -143,7 +143,7 @@ function driverSteps() {
       <li><b>Make sure only the adapters use it</b> (a few laptops have a USB Realtek Wi-Fi chip inside)${found.length ? '' : ', with your own number in place of NN'}:
         ${infs.map(f => copyRow(drvUses(f))).join('')}
         <p>Every <span class="mono">DeviceID</span> listed should contain <span class="mono">VID_0BDA&amp;PID_B812</span> or
-        <span class="mono">VID_2357&amp;PID_0115</span>. Nothing listed is fine too. Anything else: stop, don't delete it.</p></li>
+        <span class="mono">VID_2357&amp;PID_</span> and <span class="mono">0115</span>, <span class="mono">012D</span> or <span class="mono">0138</span>. Nothing listed is fine too. Anything else: stop, don't delete it.</p></li>
       <li><b>Remove it.</b> Open <b>Terminal (Admin)</b> (right-click the Start button), paste this${found.length ? '' : ' with your own number'}, close ${app}, then press Enter:
         ${infs.map(f => copyRow(drvDelete(f))).join('')}
         <p>It should say the driver package was deleted. (The app has to be closed from here on: <b>Copy all steps</b> puts them on the
@@ -894,7 +894,7 @@ views.obs = el => {
             ${x.raw ? '' : `<button class="btn btn-sm btn-ghost" data-prev="${x.key}">${open.has(x.key) ? 'Hide preview' : 'Preview'}</button>`}</div></div>
         ${open.has(x.key) ? `<div class="o-prev${x.aspect ? ' feed' : ''}"><iframe src="${esc(x.path)}" title="preview" loading="lazy"></iframe></div>` : ''}</div>`;
     }
-    $('#o-src', el).innerHTML = html || '<div class="empty" style="padding:var(--s4)">No sources yet: add a pilot on the Slots page.</div>';
+    $('#o-src', el).innerHTML = html || '<div class="empty" style="padding:var(--s4)">No sources yet: add a ' + (rx ? 'feed on the Feeds' : 'pilot on the Slots') + ' page.</div>';
   }
   $('#o-src', el).addEventListener('click', e => {
     const c = e.target.closest('[data-copy]');

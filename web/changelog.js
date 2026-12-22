@@ -14,10 +14,14 @@
 // The versions on GitHub, oldest first. The two apps do not always go out together: an entry only one of them has is
 // shown as part of the other's next version.
 export const SHIPPED = {
-  rx: ['0.9.2.44', '0.9.2.55', '0.9.2.62', '0.9.2.80', '0.9.2.108', '0.9.3.01', '0.9.3.03', '0.9.3.43', '0.9.3.44', '0.9.3.45', '0.9.3.46', '0.9.3.47', '0.9.3.64', '0.9.3.65'],
+  rx: ['0.9.2.44', '0.9.2.55', '0.9.2.62', '0.9.2.80', '0.9.2.108', '0.9.3.01', '0.9.3.03', '0.9.3.43', '0.9.3.44', '0.9.3.45', '0.9.3.46', '0.9.3.47', '0.9.3.64', '0.9.3.65', '0.9.3.66'],
 };
 
 export const LOG = [
+  {v: '0.9.3.66', d: '2026-12-22', c: [
+    ['new', 'TP-Link Archer T3U Plus and T3U adapters: the adapter setup installs their driver, and they are shown by name.'],
+    ['fixed', 'With no feeds yet, the OBS page points to the Feeds page.', 'rx'],
+  ]},
   {v: '0.9.3.65', d: '2026-12-22', c: [
     ['fixed', 'An adapter no longer stops after about 7 minutes ("stream keeps failing: deadline" in the log). The program that runs on the adapter was out of date. Thanks to witw2 for finding it.', 'rx'],
   ]},

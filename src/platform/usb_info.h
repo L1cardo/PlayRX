@@ -126,7 +126,7 @@ struct DriverProblem {
 
 // Every RTL8812BU on the bus whose driver is not WinUSB (or libusbK / libusb0, which libusb also opens).
 inline std::vector<DriverProblem> adapter_driver_problems(
-    const std::vector<std::wstring> &ids = {L"VID_0BDA&PID_B812", L"VID_2357&PID_0115"}) {
+    const std::vector<std::wstring> &ids = {L"VID_0BDA&PID_B812", L"VID_2357&PID_0115", L"VID_2357&PID_012D", L"VID_2357&PID_0138"}) {
   using namespace usb_info_detail;
   std::vector<DriverProblem> out;
   HDEVINFO set = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, DIGCF_PRESENT | DIGCF_ALLCLASSES);

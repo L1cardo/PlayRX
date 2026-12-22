@@ -179,7 +179,7 @@ kepyur. Use **`playrx-source-<version>.tar.gz`** from the release, or `git clone
 ### No adapter listed
 1. Is it on the USB bus?
    ```bash
-   lsusb | grep -iE "0bda:b812|2357:0115"
+   lsusb | grep -iE "0bda:b812|2357:(0115|012d|0138)"
    ```
    Nothing: cable, hub or port, or it is not an RTL8812BU (an RTL8812AU shows `0bda:8812` and doesn't work).
 2. Has a Wi-Fi driver taken it?

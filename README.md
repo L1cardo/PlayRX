@@ -129,7 +129,8 @@ The usual choices are already set. None of these adds a frame of delay.
 ## Hardware
 
 - **Adapters:** RTL8812BU dongles. Known to work: **TP-Link Archer T4U v3** (USB id `2357:0115`), **Cudy AC1300**
-  ([Amazon UK](https://www.amazon.co.uk/dp/B084DNWSXK), not an affiliate link), and Realtek's own id (`0bda:b812`). The
+  ([Amazon UK](https://www.amazon.co.uk/dp/B084DNWSXK), not an affiliate link), and others with Realtek's own id (`0bda:b812`). **TP-Link Archer T3U Plus** (`2357:0138`) is reported working by a
+  user; the T3U (`2357:012d`) has the same chip and is set up too, but nobody has reported on it yet. The
   RTL8812AU (T4U v1/v2, many AC1200 sticks), Wi-Fi 6/7 dongles and combo Wi-Fi/Bluetooth dongles do **not** work.
 - **USB 3**, one port per adapter. At USB 2 an adapter cannot stream fast enough for video. Each needs up to about
   160 MB/s, so plan on at most about two adapters per USB 3 controller. On a Mac or with a hub, use a good
@@ -204,7 +205,7 @@ Play RX has found it (a red banner says so).
    button) and run:
 
    ```powershell
-   Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceID -match 'VID_0BDA&PID_B812|VID_2357&PID_0115' | Format-List DeviceName, DriverProviderName, DriverVersion, InfName
+   Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceID -match 'VID_0BDA&PID_B812|VID_2357&PID_(0115|012D|0138)' | Format-List DeviceName, DriverProviderName, DriverVersion, InfName
    ```
 
    | | Good (receiver) | Bad (Wi-Fi) |
@@ -244,7 +245,7 @@ Play RX has found it (a red banner says so).
    Get-CimInstance Win32_PnPSignedDriver | Where-Object InfName -eq 'oemNN.inf' | Format-List DeviceName, DeviceID
    ```
 
-   Every `DeviceID` listed should contain `VID_0BDA&PID_B812` or `VID_2357&PID_0115`. Nothing listed is fine
+   Every `DeviceID` listed should contain `VID_0BDA&PID_B812`, or `VID_2357&PID_` and `0115`, `012D` or `0138`. Nothing listed is fine
    too. Anything else: stop, don't delete it.
 
 4. **Remove it.** Open **Terminal (Admin)** (right-click the Start button), paste this with your own number,
