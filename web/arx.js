@@ -179,7 +179,7 @@ export function ask(o) {
 export async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
-    toast(t("arx.copy.copied") + text);
+    toast(t("arx.copy.copied", {text}));
   } catch {
     prompt(t("arx.copy.copy_this"), text);
   }
@@ -370,7 +370,7 @@ export function printReport(title, html) {
     td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; }
     tr { break-inside: avoid; }
     .foot { margin-top: 18pt; color: #888; font-size: 8pt; }
-  </style></head><body>${html}<div class="foot">${esc(title)}${t("arx.printreport.printed")}${new Date().toLocaleString()}</div></body></html>`);
+  </style></head><body>${html}<div class="foot">${t("arx.printreport.footer", {title: esc(title), date: new Date().toLocaleString()})}</div></body></html>`);
   d.close();
   setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 60000); }, 250);
 }

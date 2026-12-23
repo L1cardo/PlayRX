@@ -1,7 +1,7 @@
 // AnalogRX app: shell (race bar, navigation) and views. Talks to the engine over the JSON API.
 import {$, $$, esc, get, post, toast, ask, copy, fit, cssVar, every, video, multiSelect, events} from './arx.js';
 import {logFor, cmpVer} from './changelog.js';
-import {t, getSavedLanguage, setLanguagePreference, supportedLanguages, AUTO} from './i18n.js';
+import {t, formatList, getSavedLanguage, setLanguagePreference, supportedLanguages, AUTO} from './i18n.js';
 
 // ---------------------------------------------------------------- shared state
 const S = {state: null, race: null, channels: [], settings: {bands: ['R']}};
@@ -32,7 +32,9 @@ async function pollState() {
 
 const STATE_LABEL = {
   locked: [t("app.state_label.locked.locked"), 'pill-good'], no_signal: [t("app.state_label.no_signal.no_signal"), 'pill-warn'], opening: [t("app.state_label.opening.opening_adapter"), 'pill-accent'],
+  starting: [t("app.state_label.starting.starting"), 'pill-accent'], lost: [t("app.state_label.lost.lost"), 'pill-warn'],
   no_adapter: [t("app.state_label.no_adapter.no_adapter"), 'pill-bad'], error: [t("app.state_label.error.adapter_error"), 'pill-bad'], closed: [t("app.state_label.closed.closed"), ''],
+  paused: [t("app.state_label.paused.paused"), ''],
   timing: [t("app.state_label.timing.timing_only"), 'pill-good'], rotorhazard: ['RotorHazard', 'pill-good'],
   usb_live: [t("app.state_label.usb_live.usb_video"), 'pill-good'], usb_wait: [t("app.state_label.usb_wait.usb_no_picture"), 'pill-warn'], usb_error: [t("app.state_label.usb_error.usb_video_error"), 'pill-bad'],
   net_live: [t("app.state_label.net_live.feed_node"), 'pill-good'], net_wait: [t("app.state_label.net_wait.feed_node_no_picture"), 'pill-warn'], net_error: [t("app.state_label.net_error.feed_node_not_reached"), 'pill-bad'],
@@ -46,24 +48,220 @@ function videoOpts(p) {
   const kind = id => (String(id).startsWith('net:') ? 'network' : 'usb');  // a feed node on the network, or a USB device
   const kindLabel = value => value === 'network' ? t("app.videoopts.kind.network") : 'USB';
   for (const c of CAPTURES) o += `<option value="${esc(c.id)}" ${c.id === cur ? 'selected' : ''}>${kindLabel(kind(c.id))} · ${esc(c.name)}</option>`;
-  if (cur && !CAPTURES.some(c => c.id === cur)) o += `<option value="${esc(cur)}" selected>${kindLabel(kind(cur))} · ${esc(p.video_name || t("app.videoopts.device"))}${t("app.videoopts.unavailable", {reason: kind(cur) === 'network' ? t("app.videoopts.not_heard") : t("app.videoopts.not_plugged_in")})}</option>`;
+  if (cur && !CAPTURES.some(c => c.id === cur)) {
+    const name = `${kindLabel(kind(cur))} · ${p.video_name || t("app.videoopts.device")}`;
+    const reason = kind(cur) === 'network' ? t("app.videoopts.not_heard") : t("app.videoopts.not_plugged_in");
+    o += `<option value="${esc(cur)}" selected>${esc(t("app.videoopts.unavailable", {name, reason}))}</option>`;
+  }
   return o;
 }
 // an adapter's name for people: the one given on Adapters & scan, else "Adapter <USB port>"
-const adapterName = id => { const a = S.state?.adapters?.find(x => x.id === id); return a?.label || (id ? t("app.adaptername.adapter") + id : ''); };
+const adapterName = id => { const a = S.state?.adapters?.find(x => x.id === id); return a?.label || (id ? t("app.adaptername.adapter", {id}) : ''); };
 // Slots: the adapter picker for a slot (Auto, or one adapter by its USB port)
 function adapterOpts(p) {
   const ads = S.state?.adapters || [];
   const cur = p.pin || '';
   let o = `<option value="" ${cur ? '' : 'selected'}>${t("app.adapteropts.auto")}${!cur && p.adapter ? ' · ' + esc(adapterName(p.adapter)) : ''}</option>`;
-  for (const a of ads) o += `<option value="${esc(a.id)}" ${a.id === cur ? 'selected' : ''}>${esc(a.label || t("app.adapteropts.o.adapter") + a.id)}${a.label ? ' · ' + esc(a.id) : ''}</option>`;
-  if (cur && !ads.some(a => a.id === cur)) o += `<option value="${esc(cur)}" selected>${esc(adapterName(cur))}${t("app.adapteropts.not_plugged_in")}</option>`;
+  for (const a of ads) o += `<option value="${esc(a.id)}" ${a.id === cur ? 'selected' : ''}>${esc(a.label || t("app.adapteropts.o.adapter", {id: a.id}))}${a.label ? ' · ' + esc(a.id) : ''}</option>`;
+  if (cur && !ads.some(a => a.id === cur)) o += `<option value="${esc(cur)}" selected>${esc(t("app.adapteropts.not_plugged_in", {name: adapterName(cur)}))}</option>`;
   return o;
 }
 const statePill = s => {
   const [label, c] = STATE_LABEL[s.state] || [s.state || '?', ''];
   return `<span class="pill ${c}">${esc(label)}</span>`;
 };
+const stateText = state => STATE_LABEL[state]?.[0] || state || '';
+function localizeAdapterUser(user) {
+  if (!user) return '';
+  const rx = S.state?.edition === 'rx';
+  if (user === 'free') return t("app.adapters.free");
+  if (user === 'spare') return t("app.adapters.spare");
+  if (user === 'scan') return t("app.adapters.scanning");
+  const m = /^pilot (\d+)(?: \(chosen by pilot (\d+)\))?$/.exec(user);
+  if (!m) return user;
+  const who = n => t(rx ? "app.adapters.feed_n" : "app.adapters.pilot_n", {n});
+  return m[2] ? t("app.adapters.chosen_by", {user: who(m[1]), by: who(m[2])}) : who(m[1]);
+}
+function localizeVideoFormat(format) {
+  if (!format) return '';
+  const m = /^node slot (\d+)(?: · (.+))?$/.exec(format);
+  if (!m) return format;
+  return m[2]
+    ? t("app.video_format.node_slot_state", {slot: m[1], state: stateText(m[2])})
+    : t("app.video_format.node_slot", {slot: m[1]});
+}
+function localizeShareNote(note, noun) {
+  if (!note) return '';
+  let m = /^Timed together with ([^.]+)\. (.+)$/.exec(note);
+  if (m) return t("app.share_note.timed_with", {channel: m[1], note: localizeShareNote(m[2], noun)});
+  if (note === "Video from a USB device. No adapter is free to time this pilot's laps: plug in another adapter, use RotorHazard, or add laps by hand.")
+    return t("app.share_note.usb_no_adapter", {noun});
+  m = /^Waiting for its chosen adapter "(.+)" \(not plugged in, or in another USB port\)\. Or set Adapter to Auto\.$/.exec(note);
+  if (m) return t("app.share_note.waiting_not_plugged", {adapter: m[1]});
+  m = /^Waiting for its chosen adapter "(.+)" to be free\.$/.exec(note);
+  if (m) return t("app.share_note.waiting_free", {adapter: m[1]});
+  m = /^(.+) is (\d+) MHz from the nearest pilot \(([^)]+)\): too far apart to share an adapter \(up to (\d+) MHz\)\. Use neighbouring channels, or plug in another adapter\.$/.exec(note);
+  if (m) return t("app.share_note.too_far", {channel: m[1], mhz: m[2], nearest: m[3], span: m[4], noun});
+  m = /^The adapter timing (.+) already covers as much of the band as it can \((\d+) MHz\)\. Plug in another adapter, or move pilots onto channels closer together\.$/.exec(note);
+  if (m) return t("app.share_note.adapter_covers", {channels: m[1], span: m[2], noun});
+  return note;
+}
+const POWER_MODE_KEYS = {
+  'best power efficiency': 'app.power_mode.best_power_efficiency',
+  'best performance': 'app.power_mode.best_performance',
+  'balanced': 'app.power_mode.balanced',
+};
+const POWER_PLAN_KEYS = {
+  'Balanced': 'app.power_plan.balanced',
+  'High performance': 'app.power_plan.high_performance',
+  'Power saver': 'app.power_plan.power_saver',
+  'Ultimate Performance': 'app.power_plan.ultimate_performance',
+};
+const PERF_THREAD_KEYS = {
+  'engine': 'app.perf_thread.engine',
+  'window + engine': 'app.perf_thread.window_engine',
+  'window': 'app.perf_thread.window',
+  'low latency window': 'app.perf_thread.low_latency_window',
+  'web server': 'app.perf_thread.web_server',
+  'web requests': 'app.perf_thread.web_requests',
+  'live events': 'app.perf_thread.live_events',
+  'video MJPEG': 'app.perf_thread.video_mjpeg',
+  'video to OBS': 'app.perf_thread.video_obs',
+  'video to app': 'app.perf_thread.video_app',
+  'feed node out': 'app.perf_thread.feed_node_out',
+  'USB video capture': 'app.perf_thread.usb_video_capture',
+  'DVR housekeeping': 'app.perf_thread.dvr_housekeeping',
+  'radio': 'app.perf_thread.radio',
+};
+const localizePowerMode = mode => POWER_MODE_KEYS[mode] ? t(POWER_MODE_KEYS[mode]) : mode;
+const localizePowerPlan = plan => POWER_PLAN_KEYS[plan] ? t(POWER_PLAN_KEYS[plan]) : plan;
+const localizeThreadName = name => PERF_THREAD_KEYS[name] ? t(PERF_THREAD_KEYS[name]) : name;
+const localizeNodeName = name => name === 'Feed node' ? t("app.node.default_name") : name;
+const localizeAdapterName = name => {
+  const m = /^Simulated adapter (\d+)$/.exec(name || '');
+  return m ? t("app.adapters.simulated_n", {n: m[1]}) : name;
+};
+const localizeSlotName = name => {
+  const m = /^Pilot (\d+)$/.exec(name || '');
+  return m ? t(S.state?.edition === 'rx' ? "app.adapters.feed_n" : "app.adapters.pilot_n", {n: m[1]}) : name;
+};
+const ERROR_TEXT = {
+  'WSAStartup failed': 'app.error.wsa_startup',
+  'socket() failed': 'app.error.socket_failed',
+  'no socket': 'app.error.no_socket',
+  'adapter not found': 'app.error.adapter_not_found',
+  'permission denied opening the adapter (udev rule missing?)': 'app.error.adapter_permission',
+  'claim failed (adapter busy?)': 'app.error.adapter_busy',
+  'adapter busy': 'app.error.adapter_busy',
+  'the fd is not the requested adapter': 'app.error.adapter_wrong',
+  'libusb_init failed': 'app.error.libusb_init',
+  'CreateRadio failed': 'app.error.create_radio',
+  'USB video devices are only supported on Windows so far': 'app.error.usb_video_windows_only',
+  'Media Foundation did not start': 'app.error.media_foundation',
+  'The device is not plugged in, or another program is using it': 'app.error.capture_unplugged_or_busy',
+  'Could not read from the device': 'app.error.capture_read',
+  "The device's picture format cannot be converted": 'app.error.capture_format',
+  'The device reports no picture size': 'app.error.capture_size',
+  'The device stopped (unplugged?)': 'app.error.capture_stopped',
+  'not a network address': 'app.error.net_address',
+  'the node stopped sending': 'app.error.node_stopped',
+  'the node closed the connection': 'app.error.node_closed',
+  'the node refused the stream': 'app.error.node_refused',
+  'the stream stopped': 'app.error.stream_stopped',
+  'no H.264 encoder: install ffmpeg (sudo apt install ffmpeg)': 'app.error.no_h264_ffmpeg',
+  'no H.264 encoder on this PC': 'app.error.no_h264',
+  'could not start ffmpeg': 'app.error.ffmpeg_start',
+  'ffmpeg stopped': 'app.error.ffmpeg_stopped',
+  'ffmpeg is not installed (sudo apt install ffmpeg)': 'app.error.ffmpeg_missing',
+  'the H.264 encoder refused the format': 'app.error.h264_format',
+  'no picture buffer from the encoder': 'app.error.encoder_buffer',
+  'the connection closed': 'app.error.rtmp_closed',
+  'the server did not answer': 'app.error.rtmp_no_answer',
+  'the server closed the connection': 'app.error.rtmp_closed_by_server',
+  'bad chunk': 'app.error.rtmp_bad_chunk',
+  'message too large': 'app.error.rtmp_large',
+  'not an rtmp:// address': 'app.error.rtmp_address',
+  'handshake failed': 'app.error.rtmp_handshake',
+  'no SPS / PPS': 'app.error.rtmp_sps',
+  'PlayLeagueCam.dll not found beside the app': 'app.error.vcam_dll',
+  'the cameras could not be registered': 'app.error.vcam_register',
+  'Low latency mode is Windows only': 'app.error.lowlat_windows_only',
+  'That PC is not in feed node mode (Feed node in its side menu)': 'app.error.node_mode_required',
+  'The feed node has no free slot': 'app.error.node_no_slot',
+  'busy': 'app.error.busy',
+  'could not create the window': 'app.error.lowlat_window',
+  'no Direct3D 11 device': 'app.error.lowlat_d3d',
+  'DXGI 1.2 is missing (Windows 8 or newer needed)': 'app.error.lowlat_dxgi',
+  'could not create the swap chain': 'app.error.lowlat_swap',
+  'd3dcompiler_47.dll is missing': 'app.error.lowlat_compiler',
+  'could not compile the shaders': 'app.error.lowlat_shaders',
+  'the graphics device was lost: open low latency again': 'app.error.lowlat_lost',
+  'Unknown': 'app.error.unknown',
+  'unknown error': 'app.error.unknown',
+  'failed': 'app.error.failed_short',
+};
+const ERROR_WHAT = {
+  'creating the file': 'app.error.what.creating_file',
+  'setting up H.264': 'app.error.what.setting_up_h264',
+  'setting the picture format': 'app.error.what.setting_picture_format',
+  'starting to write': 'app.error.what.starting_to_write',
+  'writing a picture': 'app.error.what.writing_picture',
+  'MFStartup': 'app.error.what.mfstartup',
+  'starting the H.264 encoder': 'app.error.what.starting_h264_encoder',
+  "the encoder's output format": 'app.error.what.encoder_output_format',
+  "the encoder's input format": 'app.error.what.encoder_input_format',
+  'preparing the picture': 'app.error.what.preparing_picture',
+  'encoding': 'app.error.what.encoding',
+  'the H.264 encoder': 'app.error.what.h264_encoder',
+};
+function localizeError(message) {
+  if (!message) return '';
+  let m;
+  if (m = /^slot (\d+): (.+)$/.exec(message))
+    return t("app.error.slot", {slot: m[1], detail: localizeError(m[2])});
+  if (m = /^port (\d+) is in use$/.exec(message))
+    return t("app.error.port_in_use", {port: m[1]});
+  if (m = /^can(?:'t|not) find (.+)$/.exec(message))
+    return t("app.error.cant_find_host", {host: m[1]});
+  if (m = /^no answer from (.+?):(\d+)(?: \((.+)\))?$/.exec(message)) {
+    const hint = m[3] === 'is it on, in feed node mode, with other devices allowed?' ? t("app.error.hint.feed_node") : m[3];
+    return hint ? t("app.error.no_answer_hint", {host: m[1], port: m[2], hint}) : t("app.error.no_answer", {host: m[1], port: m[2]});
+  }
+  if (m = /^the node said (\d+)$/.exec(message))
+    return t("app.error.node_status", {code: m[1]});
+  if (m = /^the drive with the recordings folder isn't there \((.+)\)$/.exec(message))
+    return t("app.error.dvr_drive", {drive: m[1]});
+  if (m = /^can't use the recordings folder: (.+)$/.exec(message))
+    return t("app.error.dvr_folder", {detail: m[1]});
+  if (m = /^creating the file: (.+)$/.exec(message))
+    return t("app.error.dvr_creating_file", {detail: localizeError(m[1])});
+  if (m = /^starting the file: (.+)$/.exec(message))
+    return t("app.error.dvr_starting_file", {detail: localizeError(m[1])});
+  if (m = /^writing: (.+)$/.exec(message))
+    return t("app.error.dvr_writing", {detail: localizeError(m[1])});
+  if (m = /^libusb_wrap_sys_device: (.+)$/.exec(message))
+    return t("app.error.libusb_wrap", {detail: m[1]});
+  if (m = /^libusb_open: (.+)$/.exec(message))
+    return t("app.error.libusb_open", {detail: m[1]});
+  if (m = /^the server refused \((.+)\)$/.exec(message))
+    return t("app.error.rtmp_refused", {detail: m[1]});
+  if (m = /^no answer from the server \(waiting for (.+)\)$/.exec(message))
+    return t("app.error.rtmp_waiting", {detail: m[1]});
+  if (m = /^nothing listening at (.+), or the receiver stopped$/.exec(message))
+    return t("app.error.trackside_not_listening", {url: m[1]});
+  if (m = /^nothing listening on (.+)$/.exec(message))
+    return t("app.error.rtmp_not_listening", {address: m[1]});
+  if (m = /^cannot open (.+)$/.exec(message))
+    return t("app.error.sim_open", {path: m[1]});
+  if (m = /^short read: (.+)$/.exec(message))
+    return t("app.error.sim_read", {path: m[1]});
+  if (m = /^(.+) failed \((0x[0-9a-f]+|\d+)\)$/i.exec(message)) {
+    const what = ERROR_WHAT[m[1]] ? t(ERROR_WHAT[m[1]]) : m[1];
+    return t("app.error.failed", {what, code: m[2]});
+  }
+  const key = ERROR_TEXT[message];
+  return key ? t(key) : message;
+}
 // two-antenna video: what each antenna adds (the radio's last second)
 function abInfo(p) {
   const d = p.ab;
@@ -73,7 +271,9 @@ function abInfo(p) {
   if (d.snr_a < 0 && d.snr_b < 0) return `<span class="faint">${t("app.abinfo.on_no_signal")}</span>`;
   const share = Math.round(d.b_share * 100);
   const gain = d.snr_c - Math.max(d.snr_a, d.snr_b);
-  const tip = `${t("app.abinfo.tip.a")}${d.snr_a.toFixed(1)}${t("app.abinfo.tip.db_b")}${d.snr_b.toFixed(1)}${t("app.abinfo.tip.db_combined")}${d.snr_c.toFixed(1)}${t("app.abinfo.tip.db_snr_a_faded")}${(d.a_fade * 100).toFixed(0)}${t("app.abinfo.tip.of_the_time")}${d.a_fade > 0 ? `${t("app.abinfo.tip.text")}${Math.round(d.rescued * 100)}${t("app.abinfo.tip.of_that_rescued_by_b")}` : ''}${fu ? `${t("app.abinfo.tip.fusion_at_work")}${Math.round((d.fused || 0) * 100)}${t("app.abinfo.tip.less_on_a_clean_signal")}` : ''}`;
+  const tip = t("app.abinfo.tip", {a: d.snr_a.toFixed(1), b: d.snr_b.toFixed(1), combined: d.snr_c.toFixed(1), fade: (d.a_fade * 100).toFixed(0)})
+    + (d.a_fade > 0 ? ' ' + t("app.abinfo.tip.rescued", {pct: Math.round(d.rescued * 100)}) : '')
+    + (fu ? ' ' + t("app.abinfo.tip.fusion", {pct: Math.round((d.fused || 0) * 100)}) : '');
   const cls = d.coherence < 0.1 && d.snr_b < 0 ? 'pill-warn' : 'pill-good';
   const txt = d.coherence < 0.1 && d.snr_b < 0 ? t("app.abinfo.txt.b_hears_nothing") : `B ${share}% · +${Math.max(0, gain).toFixed(1)} dB`;
   return `<span class="pill ${cls}" title="${esc(tip)}">${txt}</span>`;
@@ -83,7 +283,7 @@ const recSecs = p => p.system === 'hdzero' || S.settings.msps === 40 ? 1 : 3;
 // How an adapter's two antennas are used (settings antennas): the Live page and Settings → Receivers
 const ANT_OPTIONS = `<option value="diversity">${t("app.ant_options.diversity")}</option><option value="fusion">${t("app.ant_options.fusion")}</option><option value="off">${t("app.ant_options.off")}</option>`;
 const antToast = () => ({diversity: t("app.anttoast.diversity.diversity_both_antennas_combined"), fusion: t("app.anttoast.fusion.fusion_both_antennas_cleaned_up_and_combined"), off: t("app.anttoast.off.one_antenna_antenna_a_only")})[S.settings.antennas]
-  + (S.settings.diversity && !isRx() ? t("app.anttoast.timing_uses_best_of_a_b") : '');
+  + (S.settings.diversity && !isRx() ? ' ' + t("app.anttoast.timing_uses_best_of_a_b") : '');
 const usedSlots = () => (S.state ? S.state.slots.filter(s => s.used) : []);
 const raceOf = n => S.race?.pilots[n - 1];
 
@@ -100,7 +300,7 @@ function channelOptions(mhz, name = '', hdz = false) {
   }
   const list = all.filter(c => on.has(c.band) || c === cur);
   if (!cur) cur = list[0];
-  return list.map(c => `<option value="${esc(c.name)}" data-mhz="${c.mhz}" ${c === cur ? 'selected' : ''}>${esc(c.name)} · ${c.mhz}${on.has(c.band) ? '' : t("app.channeloptions.band_off")}</option>`).join('');
+  return list.map(c => `<option value="${esc(c.name)}" data-mhz="${c.mhz}" ${c === cur ? 'selected' : ''}>${on.has(c.band) ? `${esc(c.name)} · ${c.mhz}` : esc(t("app.channeloptions.band_off", {name: c.name, mhz: c.mhz}))}</option>`).join('');
 }
 const chosen = select => ({channel: select.value, mhz: Number(select.selectedOptions[0]?.dataset.mhz)});
 
@@ -124,34 +324,62 @@ function driverSteps() {
   const app = esc(S.state?.product || 'Play League'), found = driverFiles(), infs = found.length ? found : ['oemNN.inf'];
   const row = (k, good, bad) => `<tr><td>${k}</td><td class="mono">${good}</td><td class="mono">${bad}</td></tr>`;
   return `
-    <p>${t("app.driversteps.windows_update_can_quietly_install_realtek_s_own")} <b>${t("app.driversteps.usb_2_too_slow")}</b> ${t("app.driversteps.or")} <b>${t("app.driversteps.wrong_driver")}</b>${t("app.driversteps.gives_no_picture_and_may_seem_to_keep")}</p>
-    ${found.length ? `<p class="drv-found">${t("app.driversteps.file_to_remove_prefix")} <b class="mono">${found.map(esc).join(', ')}</b>${t("app.driversteps.file_to_remove_suffix")}</p>` : ''}
+    <p>${t("app.driversteps.intro", {
+      usb2: `<b>${t("app.driversteps.usb_2_too_slow")}</b>`,
+      wrong: `<b>${t("app.driversteps.wrong_driver")}</b>`,
+    })}</p>
+    ${found.length ? `<p class="drv-found">${t("app.driversteps.file_to_remove", {files: `<b class="mono">${found.map(esc).join(', ')}</b>`})}</p>` : ''}
     <ol class="drv-steps">
-      <li><b>${t("app.driversteps.check_which_driver_each_adapter_has")}</b> ${t("app.driversteps.plug_the_adapters_in_open")} <b>${t("app.driversteps.terminal")}</b> ${t("app.driversteps.right_click_the_start_button_and_run")}
+      <li><b>${t("app.driversteps.check_which_driver_each_adapter_has")}</b> ${t("app.driversteps.step1_lead", {terminal: `<b>${t("app.driversteps.terminal")}</b>`})}
         ${copyRow(DRV_SEE)}
         <table class="table drv-table"><thead><tr><th></th><th>${t("app.driversteps.good_receiver")}</th><th>${t("app.driversteps.bad_wi_fi")}</th></tr></thead><tbody>
           ${row('DriverProviderName', 'libwdi', t("app.driversteps.anything_else_usually_realtek"))}
           ${row('DriverVersion', '6.1.7600.16385', t("app.driversteps.any_other_for_example_1030_52_1216_2025"))}
         </tbody></table>
-        <p><span class="mono">InfName</span> ${t("app.driversteps.is_the_driver_s_file_every_adapter_good")}</p>
-        <p>${t("app.driversteps.without_terminal_in")} <b>${t("app.driversteps.device_manager")}</b> ${t("app.driversteps.a_good_adapter_is_under")} <b>${t("app.driversteps.universal_serial_bus_devices")}</b>${t("app.driversteps.a_bad_one_under")}
-        <b>${t("app.driversteps.network_adapters")}</b>${t("app.driversteps.as")} <i>Realtek 8812BU Wireless LAN 802.11ac USB NIC</i> ${t("app.driversteps.or")} <i>TP-Link Wireless MU-MIMO USB Adapter</i>${t("app.driversteps.right_click_it_properties")} <b>${t("app.driversteps.driver")}</b> ${t("app.driversteps.tab_shows_its_provider_and_version")}</p></li>
-      <li><b>${t("app.driversteps.find_the_driver_file")}</b> ${t("app.driversteps.in_the_same_window")}
+        <p>${t("app.driversteps.infname_note", {infname: '<span class="mono">InfName</span>'})}</p>
+        <p>${t("app.driversteps.device_manager_note", {
+          manager: `<b>${t("app.driversteps.device_manager")}</b>`,
+          usb: `<b>${t("app.driversteps.universal_serial_bus_devices")}</b>`,
+          net: `<b>${t("app.driversteps.network_adapters")}</b>`,
+          examples: '<i>Realtek 8812BU Wireless LAN 802.11ac USB NIC</i> / <i>TP-Link Wireless MU-MIMO USB Adapter</i>',
+          driver: `<b>${t("app.driversteps.driver")}</b>`,
+        })}</p></li>
+      <li>${t("app.driversteps.in_the_same_window", {title: `<b>${t("app.driversteps.find_the_driver_file")}</b>`})}
         ${copyRow(DRV_FIND)}
         <pre class="drv-out mono">  <b>Published Name:     oemNN.inf</b>          ${t("app.driversteps.the_file_to_remove_original_name_netrtwlanu_inf")}</pre>
-        <p><b>${t("app.driversteps.nn_is_different_on_every_pc")}</b>${t("app.driversteps.and_can_change_use_the_number_you_see")}</p>
-        <p class="drv-careful">${t("app.driversteps.never_delete_a_file_whose_original_name_is")} <span class="mono">rtl8812bu_winusb.inf</span> ${t("app.driversteps.or")}
-        <span class="mono">802.11ac_nic.inf</span> ${t("app.driversteps.provider_libwdi_those_are_the_receiver_drivers")}</p></li>
-      <li><b>${t("app.driversteps.make_sure_only_the_adapters_use_it")}</b> ${t("app.driversteps.a_few_laptops_have_a_usb_realtek_wi")}${found.length ? '' : t("app.driversteps.with_your_own_number_in_place_of_nn")}${t("app.driversteps.text")}${infs.map(f => copyRow(drvUses(f))).join('')}
-        <p>${t("app.driversteps.every")} <span class="mono">DeviceID</span> ${t("app.driversteps.listed_should_contain")} <span class="mono">VID_0BDA&amp;PID_B812</span> ${t("app.driversteps.or_2")}
-        <span class="mono">VID_2357&amp;PID_</span> ${t("app.driversteps.and")} <span class="mono">0115</span>${t("app.driversteps.text_2")} <span class="mono">012D</span> ${t("app.driversteps.or_3")} <span class="mono">0138</span>${t("app.driversteps.nothing_listed_is_fine_too_anything_else_stop")}</p></li>
-      <li><b>${t("app.driversteps.remove_it")}</b> ${t("app.driversteps.open")} <b>${t("app.driversteps.terminal_admin")}</b> ${t("app.driversteps.right_click_the_start_button_paste_this")}${found.length ? '' : t("app.driversteps.with_your_own_number")}${t("app.driversteps.close")}${app}${t("app.driversteps.then_press_enter")}${infs.map(f => copyRow(drvDelete(f))).join('')}
-        <p>${t("app.driversteps.it_should_say_the_driver_package_was_deleted")} <b>${t("app.driversteps.copy_all_steps")}</b> ${t("app.driversteps.puts_them_on_the_clipboard_to_keep_open")}</p></li>
-      <li><b>${t("app.driversteps.put_the_receiver_driver_back")}</b> ${t("app.driversteps.with")} ${app}${t("app.driversteps.closed_and_every_adapter_plugged_in_run")}${app}${t("app.driversteps.set_up_adapters_from_the_start_menu_then")}${app}${t("app.driversteps.text_3")}</li>
-      <li><b>${t("app.driversteps.check_again")}</b> ${t("app.driversteps.run_the_command_from_step_1_every_adapter")} <span class="mono">libwdi</span> ${t("app.driversteps.and_2")}
-        <span class="mono">6.1.7600.16385</span>${t("app.driversteps.text_3")}</li>
+        <p>${t("app.driversteps.nn_note", {lead: `<b>${t("app.driversteps.nn_is_different_on_every_pc")}</b>`})}</p>
+        <p class="drv-careful">${t("app.driversteps.never_delete_note", {
+          name1: '<span class="mono">rtl8812bu_winusb.inf</span>',
+          name2: '<span class="mono">802.11ac_nic.inf</span>',
+        })}</p></li>
+      <li>${t(found.length ? "app.driversteps.step3_lead_found" : "app.driversteps.step3_lead_manual", {title: `<b>${t("app.driversteps.make_sure_only_the_adapters_use_it")}</b>`})}${infs.map(f => copyRow(drvUses(f))).join('')}
+        <p>${t("app.driversteps.deviceid_note", {
+          device_id: '<span class="mono">DeviceID</span>',
+          id1: '<span class="mono">VID_0BDA&amp;PID_B812</span>',
+          id2: '<span class="mono">VID_2357&amp;PID_0115</span>',
+          id3: '<span class="mono">012D</span>',
+          id4: '<span class="mono">0138</span>',
+        })}</p></li>
+      <li><b>${t("app.driversteps.remove_it")}</b> ${t(found.length ? "app.driversteps.step4_lead_found" : "app.driversteps.step4_lead_manual", {
+        terminal: `<b>${t("app.driversteps.terminal_admin")}</b>`,
+        app,
+      })}${infs.map(f => copyRow(drvDelete(f))).join('')}
+        <p>${t("app.driversteps.step4_note", {copy: `<b>${t("app.driversteps.copy_all_steps")}</b>`})}</p></li>
+      <li><b>${t("app.driversteps.put_the_receiver_driver_back")}</b> ${t("app.driversteps.step5_lead", {
+        app,
+        command: `<b>${app} - ${t("app.setup_adapters")}</b>`,
+      })}</li>
+      <li><b>${t("app.driversteps.check_again")}</b> ${t("app.driversteps.step6_note", {
+        provider: '<span class="mono">libwdi</span>',
+        version: '<span class="mono">6.1.7600.16385</span>',
+      })}</li>
     </ol>
-    <p><b>${t("app.driversteps.stop_it_coming_back")}</b> ${t("app.driversteps.windows_pro_run")} <span class="mono">gpedit.msc</span> ${t("app.driversteps.computer_configuration_administrative_temp")} <b>${t("app.driversteps.do_not_include_drivers_with_windows_updates")}</b> ${t("app.driversteps.enabled_this_also_stops_other_driver_updat")}</p>`;
+    <p>${t("app.driversteps.prevent_return_note", {
+      title: `<b>${t("app.driversteps.stop_it_coming_back")}</b>`,
+      gpedit: '<span class="mono">gpedit.msc</span>',
+      path: t("app.driversteps.computer_configuration_path"),
+      setting: `<b>${t("app.driversteps.do_not_include_drivers_with_windows_updates")}</b>`,
+    })}</p>`;
 }
 // The steps as plain text: the app has to be closed partway through them.
 function driverStepsText() {
@@ -168,7 +396,7 @@ function driverStepsText() {
       if (c.matches('p')) { flush(); out.push(line(c)); }
       else if (c.matches('.drv-cmd')) { flush(); out.push('    ' + c.textContent.trim()); }
       else if (c.matches('pre')) { flush(); out.push(c.textContent.replace(/^/gm, '    ')); }
-      else if (c.matches('table')) { flush(); for (const r of c.querySelectorAll('tbody tr')) out.push(`    ${r.cells[0].textContent}${t("app.driverstepstext.walk.good")}${r.cells[1].textContent}${t("app.driverstepstext.walk.bad")}${r.cells[2].textContent}`); }
+      else if (c.matches('table')) { flush(); for (const r of c.querySelectorAll('tbody tr')) out.push('    ' + t("app.driverstepstext.row", {key: r.cells[0].textContent, good: r.cells[1].textContent, bad: r.cells[2].textContent})); }
       else if (c.matches('ol')) { flush(); [...c.children].forEach((li, i) => { out.push(''); walk(li, `${i + 1}. `); }); out.push(''); }
       else buf += c.textContent;
     }
@@ -187,8 +415,11 @@ function renderDriverWarn() {
   if (!probs.length) { box.innerHTML = ''; return; }
   const infs = driverFiles();
   const who = probs.map(p => `<b>${esc(p.name || 'RTL8812BU')}</b>${p.port ? ` <span class="faint">${t("app.renderdriverwarn.port", {port: p.port})}</span>` : ''}`).join(', ');
-  box.innerHTML = `<div class="drv-row"><div><div class="drv-head">${probs.length > 1 ? `${probs.length}${t("app.renderdriverwarn.box_innerhtml.adapters_are")}` : t("app.renderdriverwarn.box_innerhtml.an_adapter_is")} ${t("app.renderdriverwarn.box_innerhtml.on_the_windows_wi_fi_driver_not_the")}</div>
-    <div>${t("app.renderdriverwarn.box_innerhtml.windows_update_has_replaced_the_driver_on")} ${who}${t("app.renderdriverwarn.box_innerhtml.so_it_shows_as_usb_2_and_can")}${infs.length ? `${t("app.renderdriverwarn.file_to_remove_label")} <b class="mono">${infs.map(esc).join(', ')}</b>.` : ''}</div></div>
+  box.innerHTML = `<div class="drv-row"><div><div class="drv-head">${probs.length > 1 ? t("app.renderdriverwarn.many_adapters", {count: probs.length}) : t("app.renderdriverwarn.one_adapter")}</div>
+    <div>${t("app.renderdriverwarn.body", {
+      who,
+      files: infs.length ? ' ' + t("app.renderdriverwarn.file_to_remove", {files: `<b class="mono">${infs.map(esc).join(', ')}</b>`}) : '',
+    })}</div></div>
     <a class="btn btn-primary" href="#/adapters/driver">${t("app.renderdriverwarn.show_steps")}</a></div>`;
 }
 
@@ -197,8 +428,8 @@ function renderDriverWarn() {
 function renderBar() {
   const st = S.state;
   $('#sim-pill').classList.toggle('hidden', !st.sim);
-  $('#foot').innerHTML = `${usedSlots().length}${t("app.renderbar.innerhtml.feed_s")}${st.adapters.length}${t("app.renderbar.innerhtml.adapter_s")}` +
-    `OBS: <span class="mono">localhost:${st.port}</span>` + (st.feed_error ? `<br><span style="color:var(--bad)">${esc(st.feed_error)}</span>` : '');
+  $('#foot').innerHTML = `${t("app.renderbar.footer", {feeds: usedSlots().length, adapters: st.adapters.length})}<br>` +
+    `OBS: <span class="mono">localhost:${st.port}</span>` + (st.feed_error ? `<br><span style="color:var(--bad)">${esc(localizeError(st.feed_error))}</span>` : '');
   renderDriverWarn();
 }
 
@@ -362,9 +593,12 @@ views.live = (el, arg) => {
     const txt = !d.on ? t("app.views_live.recshow.txt.record") : d.error ? t("app.views_live.recshow.txt.can_t_record") : d.slots.length ? `REC ${recTime()}` : `${recWaiting().length ? t("app.views_live.recshow.txt.paused") : t("app.views_live.recshow.txt.no_video")} ${recTime()}`;
     const span = recBtn.querySelector('span');
     if (span.textContent !== txt) span.textContent = txt;
+    const dir = S.settings.dvr_dir_now;
     const title = !d.on ? t("app.views_live.recshow.title.record_every_feed_folder_and_quality_setti")
-      : d.error ? `${d.error}${t("app.views_live.recshow.title.click_for_the_recording_settings")}`
-      : `${d.slots.length ? t("app.views_live.recshow.recording_feeds", {count: d.slots.length}) : recWaiting().length ? t("app.views_live.recshow.title.paused_no_signal_the_clips_so_far_are") : t("app.views_live.recshow.title.nothing_to_record_until_a_feed_has_a")}${t("app.views_live.recshow.title.to")}${S.settings.dvr_dir_now}${t("app.views_live.recshow.title.click_to_stop_folder_and_quality_settings")}`;
+      : d.error ? t("app.views_live.recshow.title.error", {error: localizeError(d.error)})
+      : d.slots.length ? t("app.views_live.recshow.recording_feeds", {count: d.slots.length, dir})
+      : recWaiting().length ? t("app.views_live.recshow.title.paused", {dir})
+      : t("app.views_live.recshow.title.nothing", {dir});
     if (recBtn.title !== title) recBtn.title = title;
   }
   function recUpdate() {
@@ -382,19 +616,24 @@ views.live = (el, arg) => {
   let waited = null, noteSig = '';  // waited: the slots waiting last time
   function recNote() {
     const all = recWaiting(), list = all.filter(w => !recSeen.has(w.id)), d = S.state.dvr;
-    const name = n => S.state.slots[n - 1]?.name || `${t("app.views_live.recnote.name.feed")}${n}`;
+    const name = n => {
+      const slot = S.state.slots[n - 1];
+      return slot?.name ? localizeSlotName(slot.name) : t("app.views_live.recnote.name.feed", {n});
+    };
     const back = (waited || []).filter(n => !all.some(w => w.slot === n) && d.slots.includes(n));
     waited = all.map(w => w.slot);
-    if (back.length) toast(t("app.views_live.recnote.back", {count: back.length, names: back.map(name).join(t("app.views_live.recnote.text"))}));
+    if (back.length) toast(t("app.views_live.recnote.back", {count: back.length, names: formatList(back.map(name))}));
     const others = d.slots.some(n => !all.some(w => w.slot === n));  // (one just coming back is not another feed)
     const sig = list.map(w => `${w.id}/${name(w.slot)}`).join() + (others ? '+' : '');
     if (sig !== noteSig) {
       noteSig = sig;
       if (list.length) {
         const many = list.length > 1, s = list[0].after;
-        $('b', note).innerHTML = `${t("app.views_live.recnote.innerhtml.recording_paused_no_signal_from")}${esc(list.map(w => name(w.slot)).join(t("app.views_live.recnote.innerhtml.text")))}</i>`;
-        $('.long', note).textContent = `${s && list.every(w => w.after === s) ? `${t("app.views_live.recnote.textcontent.no_signal_for")}${s}${t("app.views_live.recnote.textcontent.seconds")}` : ''}${many ? t("app.views_live.recnote.textcontent.clips") : t("app.views_live.recnote.textcontent.clip")}${t("app.views_live.recnote.textcontent.saved_a_new_one_starts_by_itself_when")}${many ? t("app.views_live.recnote.textcontent.a_feed") : t("app.views_live.recnote.textcontent.the_feed")}${t("app.views_live.recnote.textcontent.is_back")}${others ? t("app.views_live.recnote.textcontent.other_feeds_are_still_recording") : ''}`.replace(/^c/, 'C');
-        $('.short', note).textContent = `${many ? t("app.views_live.recnote.textcontent.clips_2") : t("app.views_live.recnote.textcontent.clip_2")}${t("app.views_live.recnote.textcontent.saved_resumes_by_itself")}`;
+        $('b', note).innerHTML = t("app.views_live.recnote.innerhtml.paused", {names: `<i class="who">${esc(formatList(list.map(w => name(w.slot))))}</i>`});
+        const signal = s && list.every(w => w.after === s) ? t("app.views_live.recnote.no_signal", {seconds: s}) + ' ' : '';
+        const othersText = others ? ' ' + t("app.views_live.recnote.others") : '';
+        $('.long', note).textContent = signal + t(many ? "app.views_live.recnote.long_other" : "app.views_live.recnote.long_one", {others: othersText});
+        $('.short', note).textContent = t(many ? "app.views_live.recnote.short_other" : "app.views_live.recnote.short_one");
         note.title = `${$('b', note).textContent}. ${$('.long', note).textContent}`;
         $('[data-n=stop]', note).textContent = others ? t("app.views_live.recnote.textcontent.save_all_recordings") : t("app.views_live.recnote.textcontent.save_recording");
         $('[data-n=stop]', note).title = t("app.views_live.recnote.title.stops_recording_every_clip_is_saved");
@@ -418,7 +657,7 @@ views.live = (el, arg) => {
     recBtn.disabled = true;
     try {
       S.settings = await post('/api/settings', {dvr_on: !d.on});
-      toast(d.on ? `${t("app.views_live.recbtn_onclick.recording_stopped_and_saved")}${len}${t("app.views_live.recbtn_onclick.text")}` + (isRx() ? '' : t("app.views_live.recbtn_onclick.races_have_no_replay_until_you_record_again")) : t("app.views_live.recbtn_onclick.recording_every_feed"));
+      toast(d.on ? t(isRx() ? "app.views_live.recbtn_onclick.stopped" : "app.views_live.recbtn_onclick.stopped_league", {time: len}) : t("app.views_live.recbtn_onclick.recording_every_feed"));
       await pollState();
     } catch { toast(t("app.views_live.recbtn_onclick.could_not_change_recording")); }
     recBtn.disabled = false;
@@ -429,13 +668,13 @@ views.live = (el, arg) => {
     llBtn.classList.toggle('hidden', !ll.supported);
     llBtn.classList.toggle('btn-primary', !!on);
     const s = on && usedSlots().find(x => x.slot === on);
-    const txt = on ? `${t("app.views_live.llupdate.txt.low_latency")}${s?.name || t("app.views_live.llupdate.txt.feed") + on}${t("app.views_live.llupdate.txt.stop")}` : t("app.views_live.llupdate.txt.low_latency_2");
+    const txt = on ? t("app.views_live.llupdate.txt.on", {feed: localizeSlotName(s?.name) || t("app.views_live.llupdate.txt.feed_n", {n: on})}) : t("app.views_live.llupdate.txt.low_latency_2");
     const span = llBtn.querySelector('span');
     if (span.textContent !== txt) span.textContent = txt;
-    if (ll.error && !on) llBtn.title = t("app.views_live.llupdate.llbtn_title.low_latency") + ll.error;
+    if (ll.error && !on) llBtn.title = t("app.views_live.llupdate.llbtn_title.error", {error: localizeError(ll.error)});
     const stat = $('#live-llstat', el), solo = $('#live-llsolo', el), box = solo.querySelector('input');
     stat.classList.toggle('hidden', !on);
-    const st = on ? (ll.age_ms ? `${ll.age_ms.toFixed(1)}${t("app.views_live.llupdate.st.ms_in_app_worst")}${ll.age_max_ms.toFixed(1)}` : t("app.views_live.llupdate.st.waiting_for_a_picture")) + (ll.fullscreen ? t("app.views_live.llupdate.st.full_screen") : t("app.views_live.llupdate.st.windowed_f11_there")) : '';
+    const st = on ? t(`app.views_live.llupdate.st.${ll.age_ms ? 'active' : 'waiting'}_${ll.fullscreen ? 'full' : 'windowed'}`, {avg: ll.age_ms?.toFixed(1), max: ll.age_max_ms?.toFixed(1)}) : '';
     if (stat.textContent !== st) stat.textContent = st;
     solo.classList.toggle('hidden', !ll.supported);
     if (document.activeElement !== box) box.checked = !!ll.solo;
@@ -460,7 +699,7 @@ views.live = (el, arg) => {
     const ch = chosen(addSel);
     addSel.value = '';
     addSel.blur();
-    try { await post('/api/pilots', {name: '', pilot_id: 0, ...ch}); toast(`${t("app.views_live.addsel_onchange.watching")}${ch.channel}`); await pollState(); }
+    try { await post('/api/pilots', {name: '', pilot_id: 0, ...ch}); toast(t("app.views_live.addsel_onchange.watching", {channel: ch.channel})); await pollState(); }
     catch (err) { toast(err.status === 409 ? t("app.views_live.addsel_onchange.all_8_slots_are_in_use") : t("app.views_live.addsel_onchange.could_not_add_the_feed")); }
   };
   const tilesEl = $('#tiles', el), tiles = new Map();
@@ -531,7 +770,7 @@ views.live = (el, arg) => {
         sel.onchange = async () => {
           const ch = chosen(sel);
           sel.blur();
-          try { await post(`/api/pilots/${s.slot}`, ch); toast(`${t("app.views_live.update.sel_onchange.feed")}${s.slot} → ${ch.channel}`); await pollState(); }
+          try { await post(`/api/pilots/${s.slot}`, ch); toast(t("app.views_live.update.sel_onchange.feed", {slot: s.slot, channel: ch.channel})); await pollState(); }
           catch { toast(t("app.views_live.update.sel_onchange.could_not_change_the_channel")); }
         };
         tile.querySelector('.tile-fs').onclick = () => {
@@ -548,24 +787,32 @@ views.live = (el, arg) => {
       if (sel.dataset.sig !== selSig && document.activeElement !== sel) { sel.dataset.sig = selSig; sel.innerHTML = channelOptions(s.mhz, s.channel, s.system === 'hdzero'); }
       tile.hidden = focus && focus !== s.slot && want.has(focus);
       tile.classList.toggle('wide', !!s.wide);  // a 16:9 camera: a 16:9 tile
-      if (!tile.querySelector('.tile-rec')) tile.querySelector('.tile-cap').insertAdjacentHTML('beforeend', t("app.views_live.update.text"));
+      if (!tile.querySelector('.tile-rec')) tile.querySelector('.tile-cap').insertAdjacentHTML('beforeend', `<i class="rec-dot tile-rec" title="${esc(t("app.views_live.update.text"))}"></i>`);
       tile.querySelector('.tile-rec').classList.toggle('hidden', !S.state.dvr?.slots.includes(s.slot));
-      tile.querySelector('.tile-name').textContent = s.name;
+      tile.querySelector('.tile-name').textContent = localizeSlotName(s.name);
       tile.querySelector('.tile-ch').textContent = `${s.channel} ${Math.round(s.mhz)}`;
-      const msg = {paused: t("app.views_live.update.msg.paused.paused_low_latency"), no_signal: t("app.views_live.update.msg.no_signal.no_signal"), opening: t("app.views_live.update.msg.opening.opening_adapter"), no_adapter: t("app.views_live.update.msg.no_adapter.no_adapter"), error: t("app.views_live.update.msg.error.adapter_error"), timing: t("app.views_live.update.msg.timing.timing_only"), rotorhazard: t("app.views_live.update.msg.rotorhazard.rotorhazard_timing"), usb_wait: t("app.views_live.update.msg.usb_wait.no_usb_picture"), usb_error: t("app.views_live.update.msg.usb_error.usb_video_error")}[s.state] || '';
+      const msg = {paused: t("app.views_live.update.msg.paused.paused_low_latency"), no_signal: t("app.views_live.update.msg.no_signal.no_signal"), opening: t("app.views_live.update.msg.opening.opening_adapter"), starting: t("app.views_live.update.msg.starting.starting_adapter"), lost: t("app.views_live.update.msg.lost.signal_lost"), no_adapter: t("app.views_live.update.msg.no_adapter.no_adapter"), error: t("app.views_live.update.msg.error.adapter_error"), timing: t("app.views_live.update.msg.timing.timing_only"), rotorhazard: t("app.views_live.update.msg.rotorhazard.rotorhazard_timing"), usb_wait: t("app.views_live.update.msg.usb_wait.no_usb_picture"), usb_error: t("app.views_live.update.msg.usb_error.usb_video_error")}[s.state] || '';
       // not locked, but pictures still arriving (a weak or breaking-up signal): don't cover them with "NO SIGNAL"
       const pics = performance.now() - Number(tile.querySelector('canvas').dataset.at || -1e9) < 1500;
       const weak = s.state === 'no_signal' && pics;
       tile.querySelector('.tile-msg').textContent = weak ? '' : msg;
       const r = raceOf(s.slot);
-      const llPill = S.state?.lowlat?.slot === s.slot ? t("app.views_live.update.llpill.low_latency") : '';
-      const still = weak && S.settings.show_static, foot = s.state === 'locked' ? `<span class="pill pill-good">${s.fps} fps</span>${llPill}` : still ? t("app.views_live.update.foot.no_signal") : weak ? t("app.views_live.update.foot.weak_signal") : '';
-      const paused = recWaiting().some(w => w.slot === s.slot) ? t("app.views_live.update.paused.recording_paused") : '';
+      const llPill = S.state?.lowlat?.slot === s.slot ? ` <span class="pill pill-accent plain" title="${esc(t("app.views_live.update.llpill.low_latency_title"))}">${t("app.views_live.update.llpill.low_latency")}</span>` : '';
+      const still = weak && S.settings.show_static, foot = s.state === 'locked' ? `<span class="pill pill-good">${s.fps} fps</span>${llPill}` : still ? `<span class="pill pill-warn">${t("app.views_live.update.foot.no_signal")}</span>` : weak ? `<span class="pill pill-warn" title="${esc(t("app.views_live.update.foot.weak_signal_title"))}">${t("app.views_live.update.foot.weak_signal")}</span>` : '';
+      const paused = recWaiting().some(w => w.slot === s.slot) ? `<span class="pill" title="${esc(t("app.views_live.update.paused.recording_paused_title"))}">${t("app.views_live.update.paused.recording_paused")}</span>` : '';
       const fe = tile.querySelector('.tile-foot');
       if (fe.dataset.h !== foot + paused) fe.dataset.h = foot + paused, fe.innerHTML = foot + paused;
     }
-    if (!slots.length && !$('.empty', el)) tilesEl.insertAdjacentHTML('beforebegin',
-      `${t("app.views_live.update.nothing_to_watch_yet_pick_a_channel_from")}${isRx() ? t("app.views_live.update.feeds_on_the_feeds") : t("app.views_live.update.pilots_on_the_slots")}${t("app.views_live.update.page")}`);
+    if (!slots.length && !$('.empty', el)) {
+      const link = isRx() ? `<a href="#/pilots">${t("app.views_live.empty.feeds")}</a>` : `<a href="#/pilots">${t("app.views_live.empty.slots")}</a>`;
+      const noun = (isRx() ? t("app.views_pilots.noun.feed") : t("app.views_pilots.noun.pilot")).toLowerCase();
+      tilesEl.insertAdjacentHTML('beforebegin', `<div class="card empty"><b>${t("app.views_live.empty.title")}</b>${t("app.views_live.empty.body", {
+        watch: `<b>${t("app.views_live.empty.watch_channel")}</b>`,
+        setup: `<a href="#/setup">${t("app.views_live.empty.guided_setup")}</a>`,
+        link,
+        noun,
+      })}</div>`);
+    }
     if (slots.length) $('.empty', el)?.remove();
     layout();
   }
@@ -578,23 +825,27 @@ views.live = (el, arg) => {
 
 // ---- virtual cameras (Windows): bit n of settings.vcam_mask lists slot n as "<product> Pilot n" in other programs
 const vcamOk = () => !!S.state?.vcam?.supported;
-const camName = n => `${S.state?.product || 'Play League'}${t("app.camname.pilot")}${n}`;
+const camName = n => `${S.state?.product || 'Play League'} Pilot ${n}`;
 const camOn = n => !!((S.settings.vcam_mask || 0) >> n & 1);
 async function setCam(n, on) {
   const m = on ? (S.settings.vcam_mask || 0) | 1 << n : (S.settings.vcam_mask || 0) & ~(1 << n);
   S.settings = await post('/api/settings', {vcam_mask: m});
   await pollState();
   const err = S.state?.vcam?.error;
-  toast(err ? `${t("app.setcam.camera")}${err}` : on ? `“${camName(n)}${t("app.setcam.is_now_a_camera_restart_discord_trackside_obs")}` : `“${camName(n)}${t("app.setcam.removed_from_the_camera_list")}`);
+  toast(err ? t("app.setcam.camera_error", {error: localizeError(err)}) : t(on ? "app.setcam.added" : "app.setcam.removed", {name: camName(n)}));
 }
 
 // ---- Pilots: add, rename, change channel, remove; OBS URLs
 views.pilots = el => {
   // Play RX calls them feeds, and sets each feed's gain here (it has no Timing page)
   const rx = isRx(), Noun = rx ? t("app.views_pilots.noun.feed") : t("app.views_pilots.noun.pilot"), noun = Noun.toLowerCase();
+  const sub = rx ? t("app.views_pilots.el_innerhtml.each_feed_gets_a_slot_an_adapter_and")
+    : t("app.views_pilots.el_innerhtml.who_flies_on_each_adapter_right_now_pick", {
+      roster: `<a href="#/roster">${t("app.views_pilots.el_innerhtml.pilot_list")}</a>`,
+      events: `<a href="#/events">${t("app.views_pilots.el_innerhtml.events_link")}</a>`,
+    });
   el.innerHTML = `
-    <div class="view-head"><h1>${rx ? t("app.views_pilots.el_innerhtml.feeds") : t("app.views_pilots.el_innerhtml.slots")}</h1><span class="sub">${rx ? t("app.views_pilots.el_innerhtml.each_feed_gets_a_slot_an_adapter_and")
-      : t("app.views_pilots.el_innerhtml.who_flies_on_each_adapter_right_now_pick")}</span></div>
+    <div class="view-head"><h1>${rx ? t("app.views_pilots.el_innerhtml.feeds") : t("app.views_pilots.el_innerhtml.slots")}</h1><span class="sub">${sub}</span></div>
     <div class="card"><div class="card-b"><form class="row wide" id="add">
       ${rx ? '' : `<label class="field" style="flex:1;min-width:200px"><span>${t("app.views_pilots.noun.pilot")}</span><select class="select" name="pid"></select></label>`}
       <label class="field ${rx ? '' : 'hidden'}" data-guest style="flex:1;min-width:180px"><span>${rx ? t("app.views_pilots.el_innerhtml.feed_name") : t("app.views_pilots.el_innerhtml.guest_name")}</span><input class="input" name="name" placeholder="${rx ? t("app.views_pilots.el_innerhtml.e_g_alex_or_gate_cam") : t("app.views_pilots.el_innerhtml.e_g_sam")}" maxlength="40"></label>
@@ -602,7 +853,7 @@ views.pilots = el => {
       <div class="field"><span>&nbsp;</span><button class="btn btn-primary">${t("app.views_pilots.add_button", {noun})}</button></div>
     </form></div></div>
     <div class="sl-list" id="rows"></div>
-    <p class="hint">${t("app.views_pilots.el_innerhtml.in_obs_sources")} <b>${t("app.views_pilots.el_innerhtml.browser")}</b>${t("app.views_pilots.el_innerhtml.paste_a")} ${noun}${t("app.views_pilots.el_innerhtml.s_url_width_1280_height_960_a_slot")}${noun}${t("app.views_pilots.el_innerhtml.in_it_changes_so_set_obs_up_once")}${rx ? t("app.views_pilots.el_innerhtml.gain_start_at_30_db_auto_sets_it") : t("app.views_pilots.el_innerhtml.the_race_standings_overlay_is_on_the_race")}</p>`;
+    <p class="hint">${rx ? t("app.views_pilots.el_innerhtml.hint_feed", {noun, browser: `<b>${t("app.views_pilots.el_innerhtml.browser")}</b>`, auto: `<b>${t("app.views_pilots.auto")}</b>`}) : t("app.views_pilots.el_innerhtml.hint_pilot", {noun, browser: `<b>${t("app.views_pilots.el_innerhtml.browser")}</b>`, race: `<a href="#/race">${t("app.views_pilots.el_innerhtml.race_link")}</a>`})}</p>`;
   $('#add', el).onsubmit = async e => {
     e.preventDefault();
     const f = e.target;
@@ -614,12 +865,16 @@ views.pilots = el => {
       if (!rx) f.pid.value = '';
       f.name.focus();
       pollState();
-    } catch (err) { toast(err.status === 409 ? t(rx ? "app.views_pilots.all_slots_in_use.feeds" : "app.views_pilots.all_slots_in_use.pilots") : `${t("app.views_pilots.onsubmit.could_not_add_the")}${noun}`); }
+    } catch (err) { toast(err.status === 409 ? t(rx ? "app.views_pilots.all_slots_in_use.feeds" : "app.views_pilots.all_slots_in_use.pilots") : t("app.views_pilots.onsubmit.could_not_add", {noun})); }
   };
   const rows = $('#rows', el);
   let sig = '', list = [];
   // the pilot list: a picker for each slot (choose who flies on that adapter) and for Add
-  const pilotOpts = (id, inUse) => `${list.map(p => `<option value="${p.id}" ${p.id === id ? 'selected' : ''} ${inUse.has(p.id) && p.id !== id ? 'disabled' : ''}>${esc(p.name)}${p.callsign ? ` · ${esc(p.callsign)}` : ''}${inUse.has(p.id) && p.id !== id ? t("app.views_pilots.pilotopts.in_a_slot") : ''}</option>`).join('')}`;
+  const pilotOpts = (id, inUse) => list.map(p => {
+    const label = p.callsign ? `${p.name} · ${p.callsign}` : p.name;
+    const text = inUse.has(p.id) && p.id !== id ? t("app.views_pilots.pilotopts.in_a_slot", {name: label}) : label;
+    return `<option value="${p.id}" ${p.id === id ? 'selected' : ''} ${inUse.has(p.id) && p.id !== id ? 'disabled' : ''}>${esc(text)}</option>`;
+  }).join('');
   function fillAdd() {
     if (rx) return;
     const sel = $('#add [name=pid]', el), v = sel.value;
@@ -656,10 +911,10 @@ views.pilots = el => {
       const fld = (label, html, title, tag = 'label') => `<${tag} class="sl-f"${title ? ` title="${title}"` : ''}><span>${label}</span>${html}</${tag}>`;
       rows.innerHTML = slots.length ? slots.map(p => `<div class="card sl-card${rx ? ' rx' : ''}" data-slot="${p.slot}">
         <div class="sl-head"><div class="sl-h1"><span class="rc-slot sl-n" title="${t("app.views_pilots.position", {slot: p.slot})}">${p.slot}</span>
-          <div class="sl-who">${rx ? `<input class="input" data-k="name" value="${esc(p.name)}" maxlength="40" title="${t("app.views_pilots.feed_name")}">`
+          <div class="sl-who">${rx ? `<input class="input" data-k="name" value="${esc(localizeSlotName(p.name))}" maxlength="40" title="${t("app.views_pilots.feed_name")}">`
             : `<select class="select" data-k="pid" title="${t("app.views_pilots.select_pilot")}">${pilotOpts(p.pilot_id, inUse)}
               <option value="0" ${p.pilot_id ? '' : 'selected'}>${t("app.views_pilots.guest")}</option></select>
-              ${p.pilot_id ? '' : `<input class="input" data-k="name" value="${esc(p.name)}" maxlength="40" placeholder="${t("app.views_pilots.guest_name")}">`}`}</div></div>
+              ${p.pilot_id ? '' : `<input class="input" data-k="name" value="${esc(localizeSlotName(p.name))}" maxlength="40" placeholder="${t("app.views_pilots.guest_name")}">`}`}</div></div>
           <div class="sl-state" data-k="state"></div>
           <div class="sl-acts">${p.video ? '' : `<button class="btn btn-sm btn-ghost" data-act="record" title="${esc(t("app.views_pilots.record_signal.title", {count: recSecs(p), size: recSecs(p) === 1 ? 320 : 480, hint: p.system === 'hdzero' ? t("app.views_pilots.update.rows_innerhtml.for_an_hdzero_quad_that_doesn_t_show") : t("app.views_pilots.update.rows_innerhtml.press_it_while_the_picture_is_breaking_up")}))}">${t("app.views_pilots.record_signal.button")}</button>`}<button class="btn btn-sm" data-act="remove" title="${t("app.views_pilots.remove_from_slot", {slot: p.slot})}">${t("app.views_pilots.remove_button")}</button></div></div>
         <div class="sl-body">
@@ -685,7 +940,8 @@ views.pilots = el => {
     for (const p of slots) {
       const tr = rows.querySelector(`.sl-card[data-slot="${p.slot}"]`);
       if (!tr) continue;
-      const gl = p.glitches, gh = statePill(p) + (p.video_error || p.video_format ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px;max-width:260px;white-space:normal">${esc(p.video_error || p.video_format)}</div>` : '') + (p.share_note ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px;max-width:260px;white-space:normal">${esc(p.share_note)}</div>` : '') + (gl && (gl.restarts || gl.rephases || gl.lost) ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px" title="${t("app.views_pilots.update.gh.since_the_adapter_opened_usb_restarts_the_stream")}">${t("app.views_pilots.update.gh.usb_restarts")} ${gl.restarts}${t("app.views_pilots.update.gh.re_syncs")}${gl.rephases}${gl.lost ? `${t("app.views_pilots.update.gh.lost")}${gl.lost}` : ''}</div>` : '');
+      const gl = p.glitches, videoNote = p.video_error ? localizeError(p.video_error) : localizeVideoFormat(p.video_format);
+      const gh = statePill(p) + (videoNote ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px;max-width:260px;white-space:normal">${esc(videoNote)}</div>` : '') + (p.share_note ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px;max-width:260px;white-space:normal">${esc(localizeShareNote(p.share_note, noun))}</div>` : '') + (gl && (gl.restarts || gl.rephases || gl.lost) ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px" title="${t("app.views_pilots.update.gh.since_the_adapter_opened_usb_restarts_the_stream")}">${t(gl.lost ? "app.views_pilots.update.gh.counts_lost" : "app.views_pilots.update.gh.counts", {restarts: gl.restarts, rephases: gl.rephases, lost: gl.lost})}</div>` : '');
       const sc = tr.querySelector('[data-k=state]');
       if (sc.innerHTML !== gh) sc.innerHTML = gh;
       const how = tr.querySelector('[data-k=abhow]'), hw = S.settings.antennas === 'fusion' && p.system !== 'hdzero' ? t("app.views_pilots.update.hw.fusion") : t("app.views_pilots.update.hw.diversity");
@@ -714,21 +970,21 @@ views.pilots = el => {
     else if (k === 'video') {
       await post(`/api/pilots/${n}`, {video: e.target.value});
       const c = CAPTURES.find(x => x.id === e.target.value);
-      toast(!c ? `${t("app.views_pilots.slot")}${n}${t("app.views_pilots.video_from_the_adapter")}` : c.net ? `${t("app.views_pilots.slot")}${n}${t("app.views_pilots.video_from_feed_node")}${c.name}${t("app.views_pilots.it_tunes_to")}${S.state.slots[n - 1].channel}${t("app.views_pilots.itself")}` : `${t("app.views_pilots.slot")}${n}${t("app.views_pilots.video_from")}${c.name}${t("app.views_pilots.set_the_receiver_to")}${S.state.slots[n - 1].channel}${t("app.views_pilots.yourself")}`);
+      toast(!c ? t("app.views_pilots.video_toast.adapter", {slot: n}) : c.net ? t("app.views_pilots.video_toast.node", {slot: n, name: c.name, channel: S.state.slots[n - 1].channel}) : t("app.views_pilots.video_toast.usb", {slot: n, name: c.name, channel: S.state.slots[n - 1].channel}));
     }
     else if (k === 'system') {
       await post(`/api/pilots/${n}`, {system: e.target.value});
       await pollState();
       const sl = S.state.slots[n - 1];
-      toast(e.target.value === 'hdzero' ? `${t("app.views_pilots.slot")}${n}${t("app.views_pilots.hdzero_on")}${sl.channel}` : `${t("app.views_pilots.slot")}${n}${t("app.views_pilots.analog_video")}`);
+      toast(e.target.value === 'hdzero' ? t("app.views_pilots.system_toast.hdzero", {slot: n, channel: sl.channel}) : t("app.views_pilots.system_toast.analog", {slot: n}));
     }
     else if (k === 'shape') {
       await post(`/api/pilots/${n}`, {shape: Number(e.target.value)});
-      toast(`${t("app.views_pilots.slot")}${n}${t("app.views_pilots.picture")}${[t("app.views_pilots.auto_16_9_when_the_camera_says_so"), '4:3', '16:9'][Number(e.target.value)]}`);
+      toast(t("app.views_pilots.shape_toast", {slot: n, picture: [t("app.views_pilots.auto_16_9_when_the_camera_says_so"), '4:3', '16:9'][Number(e.target.value)]}));
     }
     else if (k === 'adapter') {
       await post(`/api/pilots/${n}`, {adapter: e.target.value});
-      toast(e.target.value ? `${t("app.views_pilots.slot")}${n}${t("app.views_pilots.uses")}${adapterName(e.target.value)}` : `${t("app.views_pilots.slot")}${n}${t("app.views_pilots.any_free_adapter")}`);
+      toast(e.target.value ? t("app.views_pilots.adapter_toast.set", {slot: n, adapter: adapterName(e.target.value)}) : t("app.views_pilots.adapter_toast.auto", {slot: n}));
     }
     else if (k === 'pid') {
       const id = Number(e.target.value);
@@ -736,7 +992,7 @@ views.pilots = el => {
       // their usual channel too, unless a heat is loaded (the heat planned the channels)
       const usual = p?.channel && p.channel !== cur && !S.state?.heat ? S.channels.find(c => c.name === p.channel) : null;
       await post(`/api/pilots/${n}`, usual ? {pilot_id: id, mhz: usual.mhz, channel: usual.name} : {pilot_id: id});
-      if (p) toast(`${p.name}${t("app.views_pilots.on_slot")}${n}${usual ? `${t("app.views_pilots.on_their_usual_channel")}${usual.name}` : p.channel && p.channel !== cur ? `${t("app.views_pilots.their_usual_channel_is")}${p.channel}${t("app.views_pilots.text")}` : ''}`);
+      if (p) toast(usual ? t("app.views_pilots.pilot_toast.usual", {name: p.name, slot: n, channel: usual.name}) : p.channel && p.channel !== cur ? t("app.views_pilots.pilot_toast.other", {name: p.name, slot: n, channel: p.channel}) : t("app.views_pilots.pilot_toast.plain", {name: p.name, slot: n}));
     }
     else await post(`/api/pilots/${n}`, k === 'mhz' ? chosen(e.target) : {name: e.target.value.trim()});
     sig = '';
@@ -752,7 +1008,7 @@ views.pilots = el => {
     if (b.dataset.act === 'copy') copy(p.url);
     if (b.dataset.act === 'autogain') {
       const g = await post(`/api/gate/${n}/autogain`);
-      toast(`${p.name}${t("app.views_pilots.gain")}${g.gain_db} dB`);
+      toast(t("app.views_pilots.gain_toast", {name: localizeSlotName(p.name), gain: g.gain_db}));
       sig = '';
       setTimeout(pollState, 300);
     }
@@ -760,17 +1016,17 @@ views.pilots = el => {
       // raw IQ of both antennas (40 MS/s: ~160 MB a second each, 20 MS/s half of that) -> rec\pilotN-<time>.cs16 / _b.cs16 / .json, then show the folder
       let r;
       const secs = recSecs(p);
-      try { r = await post(`/api/record/${n}`, {seconds: secs}); } catch { toast(`${t("app.views_pilots.slot")}${n}${t("app.views_pilots.the_adapter_isn_t_receiving_yet")}`); return; }
+      try { r = await post(`/api/record/${n}`, {seconds: secs}); } catch { toast(t("app.views_pilots.record_error", {slot: n})); return; }
       b.disabled = true;
       b.textContent = t("app.views_pilots.b_textcontent.recording");
       setTimeout(async () => {
         b.disabled = false;
         b.textContent = t("app.views_pilots.b_textcontent.record_signal");
-        toast(`${t("app.views_pilots.slot")}${n}${t("app.views_pilots.signal_saved_as")}${String(r.file).split('/').pop()}${t("app.views_pilots.b_cs16_and_json_in")}${r.folder}`);
+        toast(t("app.views_pilots.signal_saved", {slot: n, file: String(r.file).split('/').pop(), folder: r.folder}));
         try { await post('/api/record/open'); } catch {}
       }, 3000 + 1000 * secs);
     }
-    if (b.dataset.act === 'remove' && confirm(`${t("app.views_pilots.remove")}${p.name}${t("app.views_pilots.from_slot")}${n}${t("app.views_pilots.text_2")}`)) {
+    if (b.dataset.act === 'remove' && confirm(t("app.views_pilots.remove_confirm", {name: localizeSlotName(p.name), slot: n}))) {
       try { await post(`/api/pilots/${n}/remove`); } catch { toast(t("app.views_pilots.wait_until_the_adapter_has_finished_opening")); }
       pollState();
     }
@@ -796,11 +1052,22 @@ views.adapters = (el, sub) => {
         <button class="btn btn-sm btn-primary" id="scan">${t("app.views_adapters.el_innerhtml.scan_the_bands")}</button></div>
         <div class="card-b flush"><table class="table"><thead><tr><th>${t("app.views_adapters.el_innerhtml.channel")}</th><th class="r">MHz</th><th>${t("app.views_adapters.el_innerhtml.video")}</th><th class="r">${t("app.views_adapters.el_innerhtml.snr")}</th><th></th></tr></thead><tbody id="found"></tbody></table></div></div>
     </div><div class="card"><div class="card-h"><h3>${t("app.views_adapters.el_innerhtml.setting_up_an_adapter")}</h3></div><div class="card-b hint" style="line-height:1.7">
-      <b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.rtl8812bu_only")}</b> ${t("app.views_adapters.el_innerhtml.e_g_tp_link_archer_t4u_v3_plug")} <b style="color:var(--text)">USB 3</b> ${t("app.views_adapters.el_innerhtml.port_at_most_two_per_usb_controller")}<br><br>
-      ${t("app.views_adapters.el_innerhtml.each_adapter_needs_the")} <b style="color:var(--text)">WinUSB</b> ${t("app.views_adapters.el_innerhtml.driver_plug_the_adapters_in_and_run")} <b style="color:var(--text)">${esc(S.state?.product || 'Play League')} - Set up adapters</b> ${t("app.views_adapters.el_innerhtml.from_the_start_menu_then_unplug_them_plug")}<br><br>
-      ${driverHelp ? `<b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.stopped_working_after_a_windows_update")}</b> ${t("app.views_adapters.el_innerhtml.if_an_adapter_shows")} <b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.wrong_driver")}</b> ${t("app.views_adapters.el_innerhtml.or")} <b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.usb_2_too_slow")}</b>${t("app.views_adapters.el_innerhtml.windows_update_may_have_given_it_realtek_s")} <a href="#/adapters/driver">${t("app.views_adapters.el_innerhtml.how_to_check_and_fix_it")}</a><br><br>` : ''}
+      ${t("app.views_adapters.el_innerhtml.adapters_note", {
+        chip: `<b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.rtl8812bu_only")}</b>`,
+        usb3: '<b style="color:var(--text)">USB 3</b>',
+      })}<br><br>
+      ${t("app.views_adapters.el_innerhtml.winusb_note", {
+        winusb: '<b style="color:var(--text)">WinUSB</b>',
+        command: `<b style="color:var(--text)">${esc(S.state?.product || 'Play League')} - ${t("app.setup_adapters")}</b>`,
+      })}<br><br>
+      ${driverHelp ? t("app.views_adapters.el_innerhtml.windows_update_note", {
+        heading: `<b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.stopped_working_after_a_windows_update")}</b>`,
+        wrong: `<b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.wrong_driver")}</b>`,
+        usb2: `<b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.usb_2_too_slow")}</b>`,
+        link: `<a href="#/adapters/driver">${t("app.views_adapters.el_innerhtml.how_to_check_and_fix_it")}</a>`,
+      }) + '<br><br>' : ''}
       ${t("app.views_adapters.el_innerhtml.antenna_1_path_a_feeds_the_picture_with")}<br><br>
-      <b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.names")}</b> ${t("app.views_adapters.el_innerhtml.e_g_desk_left_make_the_adapter_picker")}</div></div></div>
+      ${t("app.views_adapters.el_innerhtml.e_g_desk_left_make_the_adapter_picker", {names: `<b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.names")}</b>`})}</div></div></div>
     ${driverHelp ? `<div class="card" id="drv-help"><div class="card-h"><h3>${t("app.views_adapters.el_innerhtml.adapter_stopped_working_after_a_windows_update")}</h3><div class="spacer"></div>
       <button class="btn btn-sm" id="drv-copy" title="${t("app.views_adapters.el_innerhtml.to_paste_into_notepad_the_app_has_to")}">${t("app.views_adapters.el_innerhtml.copy_all_steps")}</button></div><div class="card-b drv-help" id="drv-body"></div></div>` : ''}`;
   if (driverHelp) {
@@ -816,7 +1083,7 @@ views.adapters = (el, sub) => {
     const id = e.target.dataset.name;
     if (id === undefined) return;
     await post('/api/adapters/name', {id, name: e.target.value.trim()});
-    toast(e.target.value.trim() ? `${t("app.views_adapters.port")}${id}${t("app.views_adapters.text")}${e.target.value.trim()}${t("app.views_adapters.text_2")}` : `${t("app.views_adapters.port")}${id}${t("app.views_adapters.name_cleared")}`);
+    toast(e.target.value.trim() ? t("app.views_adapters.named", {port: id, name: e.target.value.trim()}) : t("app.views_adapters.name_cleared", {port: id}));
     pollState();
   });
   $('#ad', el).addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('input')) e.target.blur(); });
@@ -839,14 +1106,14 @@ views.adapters = (el, sub) => {
       <td><input class="input inline" data-name="${esc(a.id)}" value="${esc(a.label || '')}" placeholder="${t("app.adapters.name_placeholder")}" maxlength="40" style="min-width:120px"></td>
       <td>${a.driver ? `<span class="pill pill-bad" title="${t("app.adapters.driver_warning", {driver: a.driver})}">${t("app.adapters.wrong_driver")}</span>`
         : a.usb3 ? '<span class="pill pill-good">USB 3</span>' : `<span class="pill pill-bad">${t("app.adapters.usb2_too_slow")}</span>`}</td>
-      <td>${a.user === 'free' ? `<span class="faint">${t("app.adapters.free")}</span>` : esc(a.user)}</td></tr>`).join('')
+      <td>${a.user === 'free' ? `<span class="faint">${esc(localizeAdapterUser(a.user))}</span>` : esc(localizeAdapterUser(a.user))}</td></tr>`).join('')
       : `<tr><td colspan="5"><div class="empty"><b>${st.usb_busy ? t("app.views_adapters.update.innerhtml.looking_for_adapters") : t("app.views_adapters.update.innerhtml.no_adapter_found")}</b>${st.usb_busy ? '' : t("app.views_adapters.update.innerhtml.check_the_winusb_driver_and_the_usb_3")}</div></td></tr>`;
     }
     $('#rescan', el).disabled = st.usb_busy;
     const sc = st.scan;
     const btn = $('#scan', el);
     btn.disabled = sc.running || !sc.spare;
-    btn.textContent = sc.running ? `${t("app.views_adapters.update.btn_textcontent.scanning")}${sc.step + 1} / ${sc.steps || '…'}` : t("app.views_adapters.update.btn_textcontent.scan_the_bands");
+    btn.textContent = sc.running ? t("app.views_adapters.scanning", {step: sc.step + 1, steps: sc.steps || '…'}) : t("app.views_adapters.update.btn_textcontent.scan_the_bands");
     btn.title = sc.spare ? '' : t("app.views_adapters.update.btn_title.every_adapter_is_in_use_by_a_pilot");
     $('#found', el).innerHTML = sc.found.length ? sc.found.map(f => `<tr><td><b>${esc(f.name || '?')}</b></td><td class="r">${f.mhz.toFixed(1)}</td>
       <td>${esc(f.std)}</td><td class="r">${f.snr.toFixed(0)} dB</td>
@@ -870,7 +1137,11 @@ views.obs = el => {
     <div class="view-head"><h1>OBS</h1><span class="sub">${t("app.views_obs.el_innerhtml.everything_to_put_in_obs_each_feed_as")}</span></div>
     <div class="card"><div class="card-h"><h3>${t("app.views_obs.el_innerhtml.sources")}</h3><div class="spacer"></div><span class="faint">${t("app.views_obs.el_innerhtml.obs_sources_browser_paste_the_url_set_the")}</span></div>
       <div class="card-b flush" id="o-src"></div></div>
-    <p class="hint">${t("app.views_obs.el_innerhtml.raw_video")}<span class="mono">/feed/N.mjpg</span>${t("app.views_obs.el_innerhtml.is_720_480_with_non_square_pixels_an")} <b>${t("app.views_obs.el_innerhtml.stretch_to_bounds")}</b>${t("app.views_obs.el_innerhtml.4_3_for_every_source_right_click_scale")} <b>Lanczos</b>${t("app.views_obs.el_innerhtml.text")}</p>`;
+    <p class="hint">${t("app.views_obs.el_innerhtml.raw_note", {
+      path: '<span class="mono">/feed/N.mjpg</span>',
+      stretch: `<b>${t("app.views_obs.el_innerhtml.stretch_to_bounds")}</b>`,
+      lanczos: '<b>Lanczos</b>',
+    })}</p>`;
 
   // ---------------- sources
   const pick = {};
@@ -882,12 +1153,12 @@ views.obs = el => {
   const sources = () => {
     const out = [];
     const feeds = usedSlots();
-    for (const s of feeds) out.push({group: rx ? t("app.views_obs.sources.group.feeds") : t("app.views_obs.sources.group.pilot_feeds"), key: 'p' + s.slot, title: `${esc(s.name)} <span class="faint">${esc(s.channel)}</span>`,
+    for (const s of feeds) out.push({group: rx ? t("app.views_obs.sources.group.feeds") : t("app.views_obs.sources.group.pilot_feeds"), key: 'p' + s.slot, title: `${esc(localizeSlotName(s.name))} <span class="faint">${esc(s.channel)}</span>`,
       what: rx ? t("app.views_obs.sources.what.this_feed_s_video") : t("app.views_obs.sources.what.this_slot_s_video_with_the_pilot_s"),
       path: `/pilot/${s.slot}${rx ? '' : pilotOpts()}`, size: '1440 × 1080', aspect: '4 / 3',
       opt: rx ? '' : `<div class="row" style="gap:6px 16px;flex-wrap:wrap">${chk('pname', t("app.views_obs.sources.opt.name_tag"), pick.pname !== false)}${chk('plaps', t("app.views_obs.sources.opt.lap_counter"), pick.plaps !== false)}${chk('pslot', t("app.views_obs.sources.opt.slot_number"), !!pick.pslot)}<span class="faint">${t("app.views_obs.sources.opt.all_pilot_feeds")}</span></div>`});
-    for (const s of usedSlots()) out.push({group: t("app.views_obs.sources.group.raw_video"), key: 'r' + s.slot, title: `${esc(s.name)} <span class="faint">${esc(s.channel)}</span>`,
-      what: t("app.views_obs.sources.what.raw_mjpeg", {slot: s.slot}),
+    for (const s of usedSlots()) out.push({group: t("app.views_obs.sources.group.raw_video"), key: 'r' + s.slot, title: `${esc(localizeSlotName(s.name))} <span class="faint">${esc(s.channel)}</span>`,
+      what: t("app.views_obs.sources.what.raw_mjpeg", {snapshot: `<span class="mono">/snapshot/${s.slot}.jpg</span>`}),
       path: `/feed/${s.slot}.mjpg`, size: t("app.views_obs.sources.size.720_480_stretch_to_4_3"), raw: true});
     return out;
   };
@@ -951,12 +1222,14 @@ views.settings = (el, arg) => {
     </div></div>
     <div class="card" data-sec="receivers"><div class="card-h"><h3>${t("app.views_settings.el_innerhtml.receivers")}</h3></div><div class="card-b" style="padding-top:0;padding-bottom:0">
       <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.sample_rate")}</div>
-        <div class="setting-d"><b>20 MS/s</b> ${t("app.views_settings.el_innerhtml.recommended_streams_without_dropouts_on_wi")}
-        <b>40 MS/s</b>${t("app.views_settings.el_innerhtml.35_mhz_more_margin_for_off_frequency_vtxs")}</div></div>
+        <div class="setting-d">${t("app.views_settings.el_innerhtml.sample_rate_note", {ms20: '<b>20 MS/s</b>', ms40: '<b>40 MS/s</b>'})}</div></div>
         <select class="select" data-s="msps"><option value="20">20 MS/s</option><option value="40">40 MS/s</option></select></div>
       <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.diversity_fusion")}</div>
-        <div class="setting-d">${t("app.views_settings.el_innerhtml.video_from_both_of_each_adapter_s_antennas")} <b>${t("app.views_settings.el_innerhtml.diversity")}</b>${t("app.views_settings.el_innerhtml.a_and_b_are_added_into_one_cleaner")} <b>${t("app.views_settings.el_innerhtml.fusion")}</b>${t("app.views_settings.el_innerhtml.each_antenna_is_also_cleaned_up_first_which")}
-        <b>${t("app.views_settings.el_innerhtml.one_antenna")}</b>${t("app.views_settings.el_innerhtml.antenna_a_only_fit_two_video_antennas_to")}</div></div>
+        <div class="setting-d">${t("app.views_settings.el_innerhtml.antennas_note", {
+          diversity: `<b>${t("app.views_settings.el_innerhtml.diversity")}</b>`,
+          fusion: `<b>${t("app.views_settings.el_innerhtml.fusion")}</b>`,
+          one: `<b>${t("app.views_settings.el_innerhtml.one_antenna")}</b>`,
+        })}</div></div>
         <select class="select" data-s="antennas" data-t="str">${ANT_OPTIONS}</select></div>
       <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.tune_beside_the_channel")}</div>
         <div class="setting-d">${t("app.views_settings.el_innerhtml.each_adapter_tunes_about_4_mhz_to_one")}</div></div>
@@ -965,8 +1238,7 @@ views.settings = (el, arg) => {
         <div class="setting-d">${t("app.views_settings.el_innerhtml.on_some_usb_3_ports_mostly_on_older")}</div></div>
         <input type="checkbox" class="switch" data-s="usb3_recovery"></div>
       <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.spread_decoding_over_more_cores")} <span class="pill pill-warn">${t("app.views_settings.el_innerhtml.new")}</span></div>
-        <div class="setting-d">${t("app.views_settings.el_innerhtml.for_slower_pcs_intel_n100_or_celeron_older")}
-        <span class="mono">${t("app.views_settings.el_innerhtml.decode")}</span> ${t("app.views_settings.el_innerhtml.near_100_the_same_picture_a_fraction_of")}</div></div>
+        <div class="setting-d">${t("app.views_settings.el_innerhtml.two_core_note", {decode: `<span class="mono">${t("app.views_settings.el_innerhtml.decode")}</span>`})}</div></div>
         <input type="checkbox" class="switch" data-s="two_core"></div>
       <div class="setting" id="usbcheck-row"><div style="flex:1"><div class="setting-t">${t("app.views_settings.el_innerhtml.usb_check")}</div>
         <div class="setting-d">${t("app.views_settings.el_innerhtml.watches_every_open_adapter_for_20_s_and")}</div>
@@ -1003,8 +1275,7 @@ views.settings = (el, arg) => {
     <div class="card" data-sec="obs" id="ts-card"><div class="card-h"><h3>FPV Trackside</h3><div class="spacer"></div><span class="pill" id="ts-pill"></span></div>
       <div class="card-b" style="padding-top:0;padding-bottom:0">
       <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.send_the_video_feeds_to_fpv_trackside")}</div>
-        <div class="setting-d">${t("app.views_settings.el_innerhtml.every_pilot_s_video_goes_to_trackside_as")} <b>${t("app.views_settings.el_innerhtml.video_setup_add_rtmp_server")}</b>${t("app.views_settings.el_innerhtml.once_per_pilot_keeping_the_port_it_suggests")}
-        </div></div>
+        <div class="setting-d">${t("app.views_settings.el_innerhtml.trackside_note", {action: `<b>${t("app.views_settings.el_innerhtml.video_setup_add_rtmp_server")}</b>`})}</div></div>
         <input type="checkbox" class="switch" data-s="ts_on"></div>
       <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.trackside_computer")}</div>
         <div class="setting-d">${t("app.views_settings.el_innerhtml.127_0_0_1_when_trackside_runs_on")}</div></div>
@@ -1015,7 +1286,10 @@ views.settings = (el, arg) => {
         <label class="sl-f"><span>${t("app.views_settings.el_innerhtml.frame_rate")}</span><select class="select" data-s="ts_fps"><option value="30">30 fps</option><option value="60">60 fps</option></select></label>
         <label class="sl-f"><span>${t("app.views_settings.el_innerhtml.quality")} <i>kbit/s</i></span><input class="input num" data-s="ts_kbps" type="number" min="300" max="20000" step="100"></label></div></div>
       <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.picture_shape")}</div>
-        <div class="setting-d">${t("app.views_settings.el_innerhtml.trackside_shows_each_stream_in_a_4_3")} <b>${t("app.views_settings.el_innerhtml.fill")}</b> ${t("app.views_settings.el_innerhtml.recommended_sends_the_picture_filling_the")} <b>${t("app.views_settings.el_innerhtml.side_bars")}</b> ${t("app.views_settings.el_innerhtml.keeps_it_4_3_inside_a_16_9")}</div></div>
+        <div class="setting-d">${t("app.views_settings.el_innerhtml.trackside_shape_note", {
+          fill: `<b>${t("app.views_settings.el_innerhtml.fill")}</b>`,
+          bars: `<b>${t("app.views_settings.el_innerhtml.side_bars")}</b>`,
+        })}</div></div>
         <select class="select" data-s="ts_bars" data-t="bool"><option value="false">${t("app.views_settings.el_innerhtml.fill")}</option><option value="true">${t("app.views_settings.el_innerhtml.side_bars")}</option></select></div>
       <div class="setting" style="display:block"><div class="setting-t" style="margin-bottom:6px">${t("app.views_settings.el_innerhtml.streams")}</div><div id="ts-list" class="stack" style="gap:4px"></div></div>
     </div></div>
@@ -1033,13 +1307,12 @@ views.settings = (el, arg) => {
     <div class="card" data-sec="dvr"><div class="card-h"><h3>${t("app.views_settings.el_innerhtml.recording_dvr")}</h3><div class="spacer"></div><span class="pill" id="dvr-pill"></span></div>
       <div class="card-b" style="padding-top:0;padding-bottom:0">
       <div class="setting"><div><div class="setting-t">${t(isRx() ? "app.settings.dvr.record_every.feed" : "app.settings.dvr.record_every.pilot")}</div>
-        <div class="setting-d">${isRx() ? t("app.views_settings.el_innerhtml.while_this_is_on_every_feed_is_recorded") : t("app.views_settings.el_innerhtml.every_slot_s_video_is_recorded_all_the")}${t("app.views_settings.el_innerhtml.as_h_264_mp4_plays_in_any_video")}${isRx() ? t("app.views_settings.el_innerhtml.it_is_off_each_time_play_rx_starts") : t("app.views_settings.el_innerhtml.the_replay_page_plays_it_back_against_each")} ${t("app.views_settings.el_innerhtml.live_video_never_waits_on_it_the")}
-        <b>${t("app.views_settings.el_innerhtml.record")}</b> ${t("app.views_settings.el_innerhtml.button_on_the_live_page_is_this_same")}</div>
+        <div class="setting-d">${t(isRx() ? "app.views_settings.el_innerhtml.dvr_note_feed" : "app.views_settings.el_innerhtml.dvr_note_slot", {record: `<b>${t("app.views_settings.el_innerhtml.record")}</b>`})}</div>
         <div class="setting-d" id="dvr-now"></div></div>
         <input type="checkbox" class="switch" data-s="dvr_on"></div>
       <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.when_a_feed_is_lost")}</div>
         <div class="setting-d">${t("app.views_settings.el_innerhtml.how_long_a_recording_waits_for_a_feed")}</div></div>
-        <select class="select" style="width:260px;height:32px" data-s="dvr_hold_s">${[0, 5, 10, 15, 30, 60].map(s => `<option value="${s}">${s ? `${t("app.views_settings.el_innerhtml.wait")}${s}${t("app.views_settings.el_innerhtml.seconds")}` : t("app.views_settings.el_innerhtml.pause_straight_away_0_s")}</option>`).join('')}</select></div>
+        <select class="select" style="width:260px;height:32px" data-s="dvr_hold_s">${[0, 5, 10, 15, 30, 60].map(s => `<option value="${s}">${s ? t("app.views_settings.el_innerhtml.wait_seconds", {seconds: s}) : t("app.views_settings.el_innerhtml.pause_straight_away_0_s")}</option>`).join('')}</select></div>
       <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.record_no_signal_static")}</div>
         <div class="setting-d">${t("app.views_settings.el_innerhtml.keep_recording_a_feed_while_it_has_no")}</div></div>
         <input type="checkbox" class="switch" data-s="dvr_nosignal"></div>
@@ -1053,7 +1326,7 @@ views.settings = (el, arg) => {
           <option value="high">${t("app.views_settings.el_innerhtml.high_8_mbit_s")}</option><option value="max">${t("app.views_settings.el_innerhtml.best_15_mbit_s")}</option><option value="custom">${t("app.views_settings.el_innerhtml.custom")}</option></select>
           <div class="sc-unit hidden" id="dvr-custom" title="${t("app.views_settings.el_innerhtml.for_every_feed_analog_or_hdzero_1_to")}"><input class="input num" type="number" min="1" max="50" step="0.5" data-s="dvr_mbps"><span class="faint">Mbit/s</span></div></div></div>
       <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.disk_limit")}</div>
-        <div class="setting-d">${t("app.views_settings.el_innerhtml.when_the_recordings_pass_this_the_oldest_are")}${isRx() ? t("app.views_settings.el_innerhtml.to_keep_one_for_good_copy_it_to") : t("app.views_settings.el_innerhtml.recordings_marked_keep_on_the_replay_page_are")}</div><div class="setting-d" id="dvr-use"></div></div>
+        <div class="setting-d">${isRx() ? t("app.views_settings.el_innerhtml.disk_limit_note_feed") : t("app.views_settings.el_innerhtml.disk_limit_note_slot", {keep: `<b>${t("app.views_settings.keep")}</b>`})}</div><div class="setting-d" id="dvr-use"></div></div>
         <div class="sc-unit"><input class="input num" type="number" min="1" max="100000" step="10" data-s="dvr_max_gb"><span class="faint">GB</span></div></div>
     </div></div>
     <div class="card" data-sec="data"><div class="card-h"><h3>${t("app.views_settings.el_innerhtml.network")}</h3></div><div class="card-b" style="padding-top:0;padding-bottom:0">
@@ -1093,10 +1366,12 @@ views.settings = (el, arg) => {
   const s = S.settings;
   multiSelect($('#bands', el), {
     options: BANDS, selected: s.bands, min: 1,
-    summary: (sel, names) => (sel.length === BANDS.length ? t("app.views_settings.summary.all_bands") : names.join(t("app.views_settings.summary.text"))),
+    summary: (sel, names) => (sel.length === BANDS.length ? t("app.views_settings.summary.all_bands") : formatList(names)),
     async onChange(bands) {
       S.settings = await post('/api/settings', {bands});
-      toast(`${t("app.views_settings.onchange.channel_pickers_now_offer")}${bands.length === BANDS.length ? t("app.views_settings.onchange.all_bands") : bands.length === 1 ? BANDS.find(b => b.value === bands[0]).label : bands.length + t("app.views_settings.onchange.bands")}`);
+      toast(bands.length === BANDS.length ? t("app.views_settings.onchange.all_bands_toast")
+        : bands.length === 1 ? t("app.views_settings.onchange.one_band_toast", {band: BANDS.find(b => b.value === bands[0]).label})
+        : t("app.views_settings.onchange.bands_toast", {count: bands.length}));
     },
   });
   // race start & voice: every control with data-s="key" saves on change
@@ -1122,14 +1397,14 @@ views.settings = (el, arg) => {
     if (!trackside || !pill || !list) return;
     const slots = usedSlots(), live = trackside.slots.filter(x => x.state === 'live').length;
     pill.className = 'pill ' + (!trackside.on ? '' : !trackside.supported ? 'pill-bad' : live ? 'pill-good' : 'pill-warn');
-    pill.textContent = !trackside.on ? t("app.views_settings.tsshow.pill_textcontent.off") : !trackside.supported ? t("app.views_settings.tsshow.pill_textcontent.not_on_this_computer_yet") : live ? `${live}${t("app.views_settings.tsshow.pill_textcontent.live")}` : t("app.views_settings.tsshow.pill_textcontent.waiting_for_trackside");
+    pill.textContent = !trackside.on ? t("app.views_settings.tsshow.pill_textcontent.off") : !trackside.supported ? t("app.views_settings.tsshow.pill_textcontent.not_on_this_computer_yet") : live ? t("app.views_settings.tsshow.pill_textcontent.live_count", {count: live}) : t("app.views_settings.tsshow.pill_textcontent.waiting_for_trackside");
     const lbl = {live: [t("app.views_settings.tsshow.lbl.live.live"), 'pill-good'], waiting: [t("app.views_settings.tsshow.lbl.waiting.waiting_for_trackside"), 'pill-warn'], connecting: [t("app.views_settings.tsshow.lbl.connecting.connecting"), 'pill-accent'],
                  error: [t("app.views_settings.tsshow.lbl.error.error"), 'pill-bad'], unsupported: [t("app.views_settings.tsshow.lbl.unsupported.not_available"), 'pill-bad'], idle: [t("app.views_settings.tsshow.lbl.idle.no_video"), ''], off: [t("app.views_settings.tsshow.lbl.off.off"), '']};
-    const h = !trackside.on ? t("app.views_settings.tsshow.h.off") : slots.length ? slots.map(p => {
+    const h = !trackside.on ? `<span class="faint">${t("app.views_settings.tsshow.h.off")}</span>` : slots.length ? slots.map(p => {
       const x = trackside.slots[p.slot - 1] || {}, [txt, cls] = lbl[x.state] || [x.state || '?', ''];
-      return `<div class="row tight" style="flex-wrap:wrap"><b style="min-width:110px">${p.slot} · ${esc(p.name)}</b><span class="pill ${cls}">${txt}${x.state === 'live' && x.fps ? ' · ' + x.fps + ' fps' : ''}</span>
-        <span class="mono faint" style="word-break:break-all">${esc(x.url || '')}</span>${x.error && x.state !== 'live' ? `<span class="faint">${esc(x.error)}</span>` : ''}</div>`;
-    }).join('') : t("app.views_settings.tsshow.h.no_pilots");
+      return `<div class="row tight" style="flex-wrap:wrap"><b style="min-width:110px">${p.slot} · ${esc(localizeSlotName(p.name))}</b><span class="pill ${cls}">${txt}${x.state === 'live' && x.fps ? ' · ' + x.fps + ' fps' : ''}</span>
+        <span class="mono faint" style="word-break:break-all">${esc(x.url || '')}</span>${x.error && x.state !== 'live' ? `<span class="faint">${esc(localizeError(x.error))}</span>` : ''}</div>`;
+    }).join('') : `<span class="faint">${t("app.views_settings.tsshow.h.no_pilots")}</span>`;
     if (list.innerHTML !== h) list.innerHTML = h;
   };
   const offTs = onState(tsShow);
@@ -1142,10 +1417,10 @@ views.settings = (el, arg) => {
     const on = [1, 2, 3, 4, 5, 6, 7, 8].filter(camOn), err = S.state?.vcam?.error || '';
     const pill = $('#cam-pill', el);
     pill.className = 'pill ' + (err ? 'pill-bad' : on.length ? 'pill-good' : '');
-    pill.textContent = err ? t("app.views_settings.camshow.pill_textcontent.problem") : on.length ? `${on.length}${t("app.views_settings.camshow.pill_textcontent.on")}` : t("app.views_settings.camshow.pill_textcontent.off");
-    $('#cam-err', el).textContent = err;
+    pill.textContent = err ? t("app.views_settings.camshow.pill_textcontent.problem") : on.length ? t("app.views_settings.camshow.pill_textcontent.on_count", {count: on.length}) : t("app.views_settings.camshow.pill_textcontent.off");
+    $('#cam-err', el).textContent = localizeError(err);
     if (editing(box)) return;
-    const names = Object.fromEntries(usedSlots().map(p => [p.slot, p.name]));
+    const names = Object.fromEntries(usedSlots().map(p => [p.slot, localizeSlotName(p.name)]));
     const h = [1, 2, 3, 4, 5, 6, 7, 8].map(n => `<label class="row tight" style="flex-wrap:nowrap"><input type="checkbox" class="switch" data-cam="${n}" ${camOn(n) ? 'checked' : ''}>
       <span><b>${esc(camName(n))}</b>${names[n] ? ` <span class="faint">· ${esc(names[n])}</span>` : ''}</span></label>`).join('');
     if (box.dataset.h !== h) { box.dataset.h = h; box.innerHTML = h; }
@@ -1169,11 +1444,11 @@ views.settings = (el, arg) => {
     $('#dvr-default', el).classList.toggle('hidden', !S.settings.dvr_dir);
     const pill = $('#dvr-pill', el);
     pill.className = 'pill ' + (d.error ? 'pill-bad' : d.recording.length ? 'pill-bad pill-live' : d.on ? 'pill-good' : '');
-    pill.textContent = d.error ? t("app.views_settings.dvrshow.pill_textcontent.problem") : d.recording.length ? `${t("app.views_settings.dvrshow.pill_textcontent.recording")}${d.recording.length}` : d.on ? t("app.views_settings.dvrshow.pill_textcontent.on") : t("app.views_settings.dvrshow.pill_textcontent.off");
-    $('#dvr-now', el).innerHTML = d.error ? `<span style="color:var(--bad)">${esc(d.error)}</span>`
+    pill.textContent = d.error ? t("app.views_settings.dvrshow.pill_textcontent.problem") : d.recording.length ? t("app.views_settings.dvrshow.pill_textcontent.recording_count", {count: d.recording.length}) : d.on ? t("app.views_settings.dvrshow.pill_textcontent.on") : t("app.views_settings.dvrshow.pill_textcontent.off");
+    $('#dvr-now', el).innerHTML = d.error ? `<span style="color:var(--bad)">${esc(localizeError(d.error))}</span>`
       : d.recording.length ? t(isRx() ? "app.settings.dvr.recording.feeds" : "app.settings.dvr.recording.slots", {
         count: d.recording.length,
-        slots: d.recording.map(r => r.slot).join(t("app.list_separator")),
+        slots: formatList(d.recording.map(r => r.slot)),
       }) : d.on ? t("app.views_settings.dvrshow.innerhtml.nothing_to_record_right_now_no_pictures") : '';
     const st = S.settings, preset = {small: 2, standard: 4, high: 8, max: 15}[st.dvr_quality], gbh = m => (m * 0.46).toFixed(1);  // GB an hour, as measured
     $('#dvr-custom', el).classList.toggle('hidden', !!preset);
@@ -1184,14 +1459,13 @@ views.settings = (el, arg) => {
     $('#dvr-rate', el).textContent = (preset
       ? t("app.settings.dvr.rate.preset", {gb: gbh(preset), noun, hdzGb: gbh(preset * 1.7)})
       : t("app.settings.dvr.rate.custom", {gb: gbh(st.dvr_mbps), noun}))
-      + t("app.settings.dvr.capacity", {noun, hours: hoursText, fourHours: fourHoursText});
+      + ' ' + t("app.settings.dvr.capacity", {noun, hours: hoursText, fourHours: fourHoursText});
     const free = d.free_gb >= 0 ? t("app.settings.dvr.free_space", {free: d.free_gb.toFixed(0)}) : '';
     $('#dvr-use', el).textContent = t("app.settings.dvr.usage", {
       used: d.used_gb.toFixed(1),
       max: d.max_gb,
       count: d.segments,
-      free,
-    });
+    }) + (free ? ' ' + free : '');
   };
   let alive = true;
   every(3000, dvrShow, () => alive);
@@ -1199,13 +1473,14 @@ views.settings = (el, arg) => {
   $('#dvr-pick', el).onclick = async () => {
     toast(t("app.views_settings.onclick.choose_the_folder_in_the_window_that_opens"));
     const r = await post('/api/dvr/pick').catch(() => null);
-    if (r?.dir) { S.settings = await post('/api/settings', {dvr_dir: r.dir}); toast(t("app.views_settings.onclick.recordings_now_go_to") + r.dir); dvrShow(); }
+    if (r?.dir) { S.settings = await post('/api/settings', {dvr_dir: r.dir}); toast(t("app.views_settings.onclick.recordings_now_go_to", {dir: r.dir})); dvrShow(); }
   };
   for (const c of $$('[data-s^="dvr_"]', el)) c.addEventListener('change', () => setTimeout(dvrShow, 300));  // the sizes and state follow at once
   $('#dvr-open', el).onclick = () => post('/api/dvr/open');
   $('#dvr-default', el).onclick = async () => { S.settings = await post('/api/settings', {dvr_dir: ''}); dvrShow(); };
   const show = () => {
-    $('#addr', el).textContent = `http://${S.settings.lan_active ? t("app.views_settings.show.textcontent.text") : 'localhost'}:${S.settings.port}/`;
+    const host = S.settings.lan_active ? (S.state?.ips?.[0] || 'localhost') : 'localhost';
+    $('#addr', el).textContent = `http://${host}:${S.settings.port}/`;
     $('#lan-now', el).textContent = S.settings.lan_active ? t("app.views_settings.show.textcontent.right_now_on") : t("app.views_settings.show.textcontent.right_now_this_pc_only");
   };
   show();
@@ -1224,17 +1499,20 @@ views.node = el => {
         <div class="spacer"></div><input type="checkbox" class="switch" id="nd-on"></div>
       <div class="card-b stack" id="nd-body"></div></div>
     <div class="card" id="nd-race"><div class="card-h"><div><h3>${t("app.views_node.el_innerhtml.on_the_main_pc")}</h3>
-        <div class="faint">${t("app.views_node.el_innerhtml.use_a_feed_node_s_adapters_for_a")} <b>${t("app.views_node.el_innerhtml.video")}</b> → <b>${t("app.views_node.el_innerhtml.network_node_name")}</b>${t("app.views_node.el_innerhtml.text")}</div></div></div>
+        <div class="faint">${t("app.views_node.el_innerhtml.use_feed_node_note", {
+          video: `<b>${t("app.views_node.el_innerhtml.video")}</b>`,
+          network: `<b>${t("app.views_node.el_innerhtml.network_node_name")}</b>`,
+        })}</div></div></div>
       <div class="card-b stack">
         <div class="setting" style="padding:0"><div><div class="setting-t">${t("app.views_node.el_innerhtml.feed_nodes_found_on_the_network")}</div>
           <div class="setting-d" id="nd-heard">${t("app.views_node.el_innerhtml.looking")}</div></div></div>
         <div class="setting" style="padding:0"><div><div class="setting-t">${t("app.views_node.el_innerhtml.add_a_feed_node_by_address")}</div>
-          <div class="setting-d">${t("app.views_node.el_innerhtml.if_it_isn_t_found_by_itself_another")} <span class="mono">192.168.1.20:8090</span>${t("app.views_node.el_innerhtml.separate_several_with_commas")}</div></div>
+          <div class="setting-d">${t("app.views_node.el_innerhtml.add_by_address_note", {example: '<span class="mono">192.168.1.20:8090</span>'})}</div></div>
           <div class="row tight"><input class="input mono" id="nd-manual" style="width:260px" placeholder="192.168.1.20:8090"><button class="btn btn-sm" id="nd-save">${t("app.views_node.el_innerhtml.save")}</button></div></div>
       </div></div>
     <div class="card"><div class="card-h"><h3>${t("app.views_node.el_innerhtml.how_it_works")}</h3></div><div class="card-b"><ul class="hint" style="margin:0;padding-left:18px;line-height:1.6">
       <li>${t("app.views_node.el_innerhtml.each_usb_3_controller_carries_only_so_many")}</li>
-      <li>${t("app.views_node.el_innerhtml.connect_both_pcs_by")} <b>${t("app.views_node.el_innerhtml.wired_ethernet")}</b> ${t("app.views_node.el_innerhtml.gigabit_if_you_can_each_feed_is_about")}</li>
+      <li>${t("app.views_node.el_innerhtml.connect_note", {wired: `<b>${t("app.views_node.el_innerhtml.wired_ethernet")}</b>`})}</li>
       <li>${t("app.views_node.el_innerhtml.the_node_sends_each_feed_s_picture_obs")}</li>
       <li>${t("app.views_node.el_innerhtml.the_first_time_windows_asks_to_let_the")}</li></ul></div></div>`;
   const on = () => !!S.settings.node_mode;
@@ -1246,27 +1524,27 @@ views.node = el => {
     if (!on()) {
       if (vid) { vid.close(); vid = null; }
       sig = '';
-        body.innerHTML = t("app.views_node.draw.body_innerhtml.off_this_pc_shows_its_own_feeds_switch");
+        body.innerHTML = `<p class="hint" style="margin:0">${t("app.views_node.draw.body_innerhtml.off_this_pc_shows_its_own_feeds_switch")}</p>`;
       return;
     }
     const lent = (st.slots || []).filter(s => s.used);
     const s = `${st.lan}|${(st.ips || []).join()}|${st.host}|` + lent.map(x => [x.slot, x.name, x.channel, x.state, x.node_streams, x.node_lent].join(':')).join('|');
     if (s === sig) return;
     sig = s;
-    const addr = (st.ips || []).map(ip => `<div class="nd-addr">${esc(ip)}:${st.port}</div>`).join('') || t("app.views_node.draw.addr.no_network_address_not_connected");
+    const addr = (st.ips || []).map(ip => `<div class="nd-addr">${esc(ip)}:${st.port}</div>`).join('') || `<div class="faint">${t("app.views_node.draw.addr.no_network_address_not_connected")}</div>`;
     body.innerHTML = `
       ${st.lan ? '' : `<div class="card empty" style="text-align:left"><b>${t("app.views_node.draw.body_innerhtml.restart_the_app_to_finish")}</b>${t("app.views_node.draw.body_innerhtml.the_main_pc_can_reach_this_pc_only")}</div>`}
       <div class="row" style="align-items:flex-start;gap:var(--s6);flex-wrap:wrap">
-        <div><div class="faint">${t("app.views_node.draw.body_innerhtml.main_pcs_see_it_as")}</div><input class="input" id="nd-name" style="width:220px;font-weight:600" maxlength="40" value="${esc(st.host || '')}${t("app.views_node.draw.body_innerhtml.title_change_it_then_press_enter")}</div>
+        <div><div class="faint">${t("app.views_node.draw.body_innerhtml.main_pcs_see_it_as")}</div><input class="input" id="nd-name" style="width:220px;font-weight:600" maxlength="40" value="${esc(localizeNodeName(st.host) || '')}" title="${esc(t("app.views_node.draw.body_innerhtml.title_change_it_then_press_enter"))}"></div>
         <div><div class="faint">${t("app.views_node.draw.body_innerhtml.address_if_the_main_pc_doesn_t_find")}</div>${addr}</div>
         <div><div class="faint">${t("app.views_node.adapters_label")}</div><b style="font-size:var(--fs-lg)">${(st.adapters || []).length}</b></div></div>
       <div class="o-group" style="margin:0 calc(-1 * var(--s4))">${t("app.views_node.draw.body_innerhtml.feeds_the_main_pc_takes_from_this_node")}</div>
       ${lent.length ? `<div class="nd-slots">${lent.map(x => {
         const lab = STATE_LABEL[x.state] || [x.state, ''];
-        return `<div class="nd-slot"><canvas data-slot="${x.slot}"></canvas><div class="nd-cap"><b>${esc(x.name)}</b><span class="faint">${esc(x.channel)}</span>
+        return `<div class="nd-slot"><canvas data-slot="${x.slot}"></canvas><div class="nd-cap"><b>${esc(localizeSlotName(x.name))}</b><span class="faint">${esc(x.channel)}</span>
           <span class="pill ${lab[1]}">${esc(lab[0])}</span><div class="spacer"></div>
-          ${x.node_streams ? t("app.views_node.draw.body_innerhtml.sending") : t("app.views_node.draw.body_innerhtml.not_sent")}</div></div>`;
-      }).join('')}</div>` : t("app.views_node.draw.body_innerhtml.waiting_for_the_main_pc_on_the_main") + esc(st.host || t("app.views_node.draw.body_innerhtml.this_node")) + t("app.views_node.draw.body_innerhtml.text")}`;
+          ${x.node_streams ? `<span class="pill pill-good plain">${t("app.views_node.draw.body_innerhtml.sending")}</span>` : `<span class="pill plain">${t("app.views_node.draw.body_innerhtml.not_sent")}</span>`}</div></div>`;
+      }).join('')}</div>` : `<div class="empty" style="padding:var(--s4)"><b>${t("app.views_node.draw.body_innerhtml.waiting_title")}</b>${t("app.views_node.draw.body_innerhtml.waiting_for_the_main_pc_on_the_main", {host: esc(localizeNodeName(st.host) || t("app.views_node.draw.body_innerhtml.this_node"))})}</div>`}`;
     if (vid) vid.close();
     vid = lent.length ? video(lent.map(x => x.slot), n => $(`canvas[data-slot="${n}"]`, el)) : null;
   }
@@ -1280,9 +1558,8 @@ views.node = el => {
   $('#nd-on', el).onchange = async e => {
     const want = e.target.checked;
     if (want && !await ask({title: t("app.views_node.onchange.title.make_this_pc_a_feed_node"), ok: t("app.views_node.onchange.ok.make_it_a_feed_node"), text:
-      t("app.views_node.onchange.text.its_adapters_will_receive_feeds_for_a_main")
-      + t("app.views_node.onchange.text.and_other_devices_on_the_network_are_allowed")
-      + (S.state?.lan ? '' : t("app.views_node.onchange.text.the_app_needs_a_restart_afterwards_so_the"))})) { e.target.checked = false; return; }
+      t("app.views_node.onchange.text.base")
+      + (S.state?.lan ? '' : '<br><br>' + t("app.views_node.onchange.text.restart_needed", {restart: `<b>${t("app.views_node.onchange.text.restart_the_app")}</b>`}))})) { e.target.checked = false; return; }
     S.settings = await post('/api/settings', {node_mode: want});
     toast(want ? t("app.views_node.onchange.feed_node_mode_on") : t("app.views_node.onchange.feed_node_mode_off_this_pc_shows_its"));
     route();
@@ -1292,7 +1569,7 @@ views.node = el => {
     if (!alive || on()) return;
     const l = await get('/api/captures').catch(() => []);
     const nodes = l.filter(c => c.net);
-    $('#nd-heard', el).innerHTML = nodes.length ? nodes.map(n => `<div><b>${esc(n.name)}</b> <span class="mono faint">${esc(n.id.slice(4))}</span></div>`).join('')
+    $('#nd-heard', el).innerHTML = nodes.length ? nodes.map(n => `<div><b>${esc(localizeNodeName(n.name))}</b> <span class="mono faint">${esc(n.id.slice(4))}</span></div>`).join('')
       : t("app.views_node.heard.innerhtml.none_yet_switch_on_feed_node_mode_on");
   }
   $('#nd-manual', el).value = S.settings.nodes || '';
@@ -1310,14 +1587,22 @@ views.node = el => {
 
 // CPU use (Log page): every named thread's processor time from the OS (GET /api/perf, % of ONE core over ~1 s),
 // a row per pilot slot (its radio, decoder, recording, ...) and the shared work below.
-const PERF_JOBS = [['usb', 'USB'], ['sim signal', t("app.perf_jobs.sim_signal")], ['demod', t("app.perf_jobs.demod")], ['decode', t("app.perf_jobs.decode")], ['decode 2', t("app.perf_jobs.decode_2")],
-  ['pictures', t("app.perf_jobs.pictures")], ['DVR', t("app.perf_jobs.dvr")], ['Trackside', 'Trackside']];
+const PERF_JOBS = [['usb', 'USB'], ['sim signal', t("app.perf_jobs.sim_signal")], ['demod', t("app.perf_jobs.demod")],
+  ['hdz front end', t("app.perf_jobs.hdz_front_end")], ['hdz decode', t("app.perf_jobs.hdz_decode")],
+  ['decode', t("app.perf_jobs.decode")], ['decode 2', t("app.perf_jobs.decode_2")], ['pictures', t("app.perf_jobs.pictures")],
+  ['DVR', t("app.perf_jobs.dvr")], ['Trackside', 'Trackside']];
+const PERF_JOB_LABELS = new Map(PERF_JOBS);
+function perfSlotLabel(k) {
+  if (k === 'scanner') return t("app.perfcard.draw.who.scanner");
+  const n = Number(k.slice(5)), sl = S.state?.slots?.[n - 1];
+  return `${n}${sl?.used && sl.name ? ` · ${localizeSlotName(sl.name)}` : ''}`;
+}
 function perfCard(el) {
   const host = $('#perf', el);
   let text = '';
   const pct = v => (v >= 0.05 ? `${v < 10 ? v.toFixed(1) : Math.round(v)}%` : '–');
   const draw = p => {
-    if (!p.seconds) { host.innerHTML = t("app.perfcard.draw.host_innerhtml.measuring"); return; }
+    if (!p.seconds) { host.innerHTML = `<div class="card-b hint">${t("app.perfcard.draw.host_innerhtml.measuring")}</div>`; return; }
     const slots = new Map(), shared = [];
     for (const thread of p.threads) {
       const m = /^(slot \d+|scanner) (.+)$/.exec(thread.name);
@@ -1331,23 +1616,21 @@ function perfCard(el) {
     const rows = [...slots].filter(([, s]) => s.total >= 0.05 || Object.keys(s.jobs).some(j => j !== 'DVR' && j !== 'Trackside'))
       .sort((a, b) => (a[0] === 'scanner') - (b[0] === 'scanner') || parseInt(a[0].slice(5)) - parseInt(b[0].slice(5)));
     const cols = PERF_JOBS.filter(([k]) => rows.some(([, s]) => k in s.jobs));
-    const who = k => {
-      if (k === 'scanner') return t("app.perfcard.draw.who.scanner");
-      const n = Number(k.slice(5)), sl = S.state?.slots?.[n - 1];
-      return `${n}${sl?.used && sl.name ? ` · ${esc(sl.name)}` : ''}`;
-    };
+    const who = k => esc(perfSlotLabel(k));
     if (p.other >= 0.05) shared.push({name: t("app.perfcard.draw.name.other_not_named_usb_library_system"), n: 0, cpu: p.other});
     shared.sort((a, b) => b.cpu - a.cpu);
     const whole = p.total / p.cores;
-    $('#perf-sum', el).textContent = `${(p.total / 100).toFixed(2)}${t("app.perfcard.draw.textcontent.cores")}${whole.toFixed(1)}${t("app.perfcard.draw.textcontent.of_this_pc")}${p.cores}${t("app.perfcard.draw.textcontent.threads")}`;
-    host.innerHTML = `${t("app.perfcard.draw.host_innerhtml.slot")}${cols.map(([, l]) => `<th class="r">${l}</th>`).join('')}${t("app.perfcard.draw.host_innerhtml.total")}${rows.map(([k, s]) => `<tr><td>${who(k)}</td>${cols.map(([j]) => `<td class="r">${pct(s.jobs[j] || 0)}</td>`).join('')}<td class="r"><b>${pct(s.total)}</b></td></tr>`).join('') ||
-          `<tr><td colspan="${cols.length + 2}${t("app.perfcard.draw.host_innerhtml.class_hint_no_radios_running")}`}</tbody></table>
+    $('#perf-sum', el).textContent = t("app.perfcard.summary", {total: (p.total / 100).toFixed(2), whole: whole.toFixed(1), cores: p.cores});
+    host.innerHTML = `<div class="card-b flush"><table class="table perf-t">
+        <thead><tr><th>${t("app.perfcard.draw.host_innerhtml.slot")}</th>${cols.map(([, l]) => `<th class="r">${l}</th>`).join('')}<th class="r">${t("app.perfcard.draw.host_innerhtml.total")}</th></tr></thead>
+        <tbody>${rows.map(([k, s]) => `<tr><td>${who(k)}</td>${cols.map(([j]) => `<td class="r">${pct(s.jobs[j] || 0)}</td>`).join('')}<td class="r"><b>${pct(s.total)}</b></td></tr>`).join('') ||
+          `<tr><td colspan="${cols.length + 2}" class="hint">${t("app.perfcard.draw.host_innerhtml.class_hint_no_radios_running")}</td></tr>`}</tbody></table>
       <table class="table perf-t"><thead><tr><th>${t("app.perfcard.draw.host_innerhtml.shared")}</th><th class="r">${t("app.perfcard.draw.host_innerhtml.threads")}</th><th class="r">CPU</th></tr></thead>
-        <tbody>${shared.filter(thread => thread.cpu >= 0.05).map(thread => `<tr><td>${esc(thread.name)}</td><td class="r">${thread.n || ''}</td><td class="r">${pct(thread.cpu)}</td></tr>`).join('') ||
-          t("app.perfcard.draw.host_innerhtml.nothing_else_busy")}</tbody></table></div>`;
-    text = `${t("app.perfcard.draw.text.play_league")}${$('#brand-ver')?.textContent || ''}: ${$('#perf-sum', el).textContent}${t("app.perfcard.draw.text.one_core")}` +
-      rows.map(([k, s]) => `${k}: ${Object.entries(s.jobs).filter(([, v]) => v >= 0.05).map(([j, v]) => `${j} ${pct(v)}`).join(', ')} = ${pct(s.total)}`).join('\n') +
-      '\n' + shared.filter(thread => thread.cpu >= 0.05).map(thread => `${thread.name}${thread.n > 1 ? ` (${thread.n})` : ''}: ${pct(thread.cpu)}`).join('\n');
+        <tbody>${shared.filter(thread => thread.cpu >= 0.05).map(thread => `<tr><td>${esc(localizeThreadName(thread.name))}</td><td class="r">${thread.n || ''}</td><td class="r">${pct(thread.cpu)}</td></tr>`).join('') ||
+          `<tr><td colspan="3" class="hint">${t("app.perfcard.draw.host_innerhtml.nothing_else_busy")}</td></tr>`}</tbody></table></div>`;
+    text = t("app.perfcard.text.header", {product: S.state?.product || 'Play League', version: $('#brand-ver')?.textContent || '', summary: $('#perf-sum', el).textContent}) + '\n' +
+      rows.map(([k, s]) => `${perfSlotLabel(k)}: ${Object.entries(s.jobs).filter(([, v]) => v >= 0.05).map(([j, v]) => `${PERF_JOB_LABELS.get(j) || j} ${pct(v)}`).join(', ')} = ${pct(s.total)}`).join('\n') +
+      '\n' + shared.filter(thread => thread.cpu >= 0.05).map(thread => `${localizeThreadName(thread.name)}${thread.n > 1 ? ` (${thread.n})` : ''}: ${pct(thread.cpu)}`).join('\n');
   };
   $('#perf-copy', el).onclick = () => text && copy(text);
   return draw;
@@ -1359,17 +1642,17 @@ const newsApp = () => (isRx() ? 'rx' : 'league');
 // (a change's text; [name](https://github.com/name) in it: whoever is thanked, a link that opens in the browser)
 const newsText = text => esc(text).replace(/\[([^\]]+)\]\((https:\/\/github\.com\/[\w-]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
 const newsRows = list => list.map(e => `<section class="news-v"><div class="news-h"><b>${esc(e.v)}</b><span>${
-  new Date(e.d + 'T12:00').toLocaleDateString(t("app.newsrows.en_gb"), {day: 'numeric', month: t("app.newsrows.month.short"), year: 'numeric'})}</span></div>
+  new Date(e.d + 'T12:00').toLocaleDateString(t("app.newsrows.en_gb"), {day: 'numeric', month: 'short', year: 'numeric'})}</span></div>
   <ul>${e.c.map(([k, text]) => `<li><span class="pill plain ${NEWS_KIND[k][1]}">${NEWS_KIND[k][0]}</span><span>${newsText(text)}</span></li>`).join('')}</ul></section>`).join('');
 views.news = el => {
   const all = logFor(newsApp()), ver = S.state?.version || '';
-  el.innerHTML = `${t("app.views_news.el_innerhtml.what_s_new")}${ver ? t("app.views_news.el_innerhtml.you_have") + esc(ver) : ''}</span><div class="spacer"></div>
+  el.innerHTML = `<div class="view-head"><h1>${t("app.views_news.el_innerhtml.what_s_new")}</h1><span class="muted">${ver ? t("app.views_news.el_innerhtml.you_have", {version: esc(ver)}) : ''}</span><div class="spacer"></div>
     <input class="input news-find" id="news-find" type="search" placeholder="${t("app.views_news.el_innerhtml.find_a_change")}" aria-label="${t("app.views_news.el_innerhtml.find_a_change")}"></div>
     <div class="card"><div class="card-b news" id="news-list"></div></div>`;
   const show = () => {
     const w = $('#news-find', el).value.trim().toLowerCase();
     const list = !w ? all : all.map(e => (e.v.startsWith(w) ? e : {...e, c: e.c.filter(x => x[1].toLowerCase().includes(w))})).filter(e => e.c.length);
-    $('#news-list', el).innerHTML = newsRows(list) || t("app.views_news.show.innerhtml.nothing_found");
+    $('#news-list', el).innerHTML = newsRows(list) || `<div class="faint">${t("app.views_news.show.innerhtml.nothing_found")}</div>`;
   };
   $('#news-find', el).oninput = show;
   show();
@@ -1439,7 +1722,7 @@ views.setup = (el, arg) => {
       c.getContext('2d').clearRect(0, 0, c.width, c.height);
       offVideo = n ? video([n], () => $('.su-vid canvas', el)) : null;
     }
-    const m = {no_signal: t("app.views_setup.vidshow.m.no_signal.no_signal"), opening: t("app.views_setup.vidshow.m.opening.opening_adapter"), no_adapter: t("app.views_setup.vidshow.m.no_adapter.no_adapter"), error: t("app.views_setup.vidshow.m.error.adapter_error"), paused: t("app.views_setup.vidshow.m.paused.paused"), timing: t("app.views_setup.vidshow.m.timing.timing_only"), rotorhazard: t("app.views_setup.vidshow.m.rotorhazard.rotorhazard_timing"), usb_wait: t("app.views_setup.vidshow.m.usb_wait.no_usb_picture"), usb_error: t("app.views_setup.vidshow.m.usb_error.usb_video_error")};
+    const m = {no_signal: t("app.views_setup.vidshow.m.no_signal.no_signal"), lost: t("app.views_setup.vidshow.m.lost.signal_lost"), opening: t("app.views_setup.vidshow.m.opening.opening_adapter"), starting: t("app.views_setup.vidshow.m.starting.starting_adapter"), no_adapter: t("app.views_setup.vidshow.m.no_adapter.no_adapter"), error: t("app.views_setup.vidshow.m.error.adapter_error"), paused: t("app.views_setup.vidshow.m.paused.paused"), timing: t("app.views_setup.vidshow.m.timing.timing_only"), rotorhazard: t("app.views_setup.vidshow.m.rotorhazard.rotorhazard_timing"), usb_wait: t("app.views_setup.vidshow.m.usb_wait.no_usb_picture"), usb_error: t("app.views_setup.vidshow.m.usb_error.usb_video_error")};
     $('.su-msg', el).textContent = S.state?.scan.running ? t("app.views_setup.vidshow.textcontent.looking_for_quads") : !s ? t("app.views_setup.vidshow.textcontent.no_channel_chosen_yet") : m[s.state] || '';
     const u = s ? `<b>${esc(s.channel)} ${Math.round(s.mhz)}</b> ${statePill(s)}${s.state === 'locked' ? `<span class="faint">${s.fps} fps</span>` : ''}` : '';
     const box = $('.su-under', el);
@@ -1449,7 +1732,12 @@ views.setup = (el, arg) => {
   const steps = [{
     t: t("app.views_setup.steps.t.adapter"), h: t("app.views_setup.steps.h.is_your_adapter_ready"),
     ok: () => goodAdapters().length > 0,
-    html: () => `<p class="su-lead">${app} ${t("app.views_setup.steps.html.receives_video_with_a_usb_wi_fi_adapter")} <b>RTL8812BU</b> ${t("app.views_setup.steps.html.chip_such_as_the_tp_link_archer_t4u")} <b>USB 3</b> ${t("app.views_setup.steps.html.port_usually_blue_each_adapter_shows_one")} ${feed}${t("app.views_setup.steps.html.text")}</p>
+    html: () => `<p class="su-lead">${t("app.views_setup.steps.html.adapter_lead", {
+      app,
+      chip: '<b>RTL8812BU</b>',
+      usb3: '<b>USB 3</b>',
+      feed,
+    })}</p>
       <div class="su-ads" id="su-ads"></div>
       <div class="row"><button class="btn" id="su-rescan">${t("app.views_setup.steps.html.look_again")}</button></div>
       <div class="drv-help su-drv hidden" id="su-drv"></div>`,
@@ -1460,16 +1748,16 @@ views.setup = (el, arg) => {
     update() {
       const st = S.state, probs = st.driver_problems || [];
       const item = (cls, head, text) => `<div class="su-ad ${cls}"><i>${cls === 'ok' ? '✓' : '!'}</i><div><b>${head}</b><div>${text}</div></div></div>`;
-      const setUp = win ? `${t("app.views_setup.steps.update.setup.close")}${app}${t("app.views_setup.steps.update.setup.run")}${app}${t("app.views_setup.steps.update.setup.set_up_adapters_from_the_start_menu_unplug")}${app}${t("app.views_setup.steps.update.setup.again")}` : '';
+      const setUp = win ? t("app.views_setup.steps.update.setup", {app, command: `<b>${app} - ${t("app.setup_adapters")}</b>`}) : '';
       let h = st.adapters.map(a => {
-        const who = `${esc(a.label || a.name || t("app.steps.update.h.who.adapter"))}${t("app.steps.update.h.who.port")}${esc(a.id)}</span>`;
+        const who = `${esc(a.label || localizeAdapterName(a.name) || t("app.steps.update.h.who.adapter"))} <span class="faint">${t("app.steps.update.h.who.port", {id: esc(a.id)})}</span>`;
         if (a.driver) return item('bad', who, t("app.views_setup.steps.update.h.windows_has_put_its_own_wi_fi_driver"));
-        if (!a.usb3) return item('bad', who, `${t("app.views_setup.steps.update.h.connected_at_usb_2_which_is_too_slow")}${win ? t("app.views_setup.steps.update.h.already_in_one_windows_may_have_changed_its") : ''}`);
-        return item('ok', who, `${t("app.views_setup.steps.update.h.ready_found_and_connected_at_usb_3")}${win ? t("app.views_setup.steps.update.h.with_the_right_driver") : ''}${t("app.views_setup.steps.update.h.text")}`);
+        if (!a.usb3) return item('bad', who, t("app.views_setup.steps.update.h.connected_at_usb_2_which_is_too_slow") + (win ? ' ' + t("app.views_setup.steps.update.h.already_in_one_windows_may_have_changed_its", {link: `<a href="#/adapters/driver">${t("app.views_setup.steps.update.h.how_to_check")}</a>`}) : ''));
+        return item('ok', who, t(win ? "app.views_setup.steps.update.h.ready_win" : "app.views_setup.steps.update.h.ready"));
       }).join('');
       if (!st.adapters.length && probs.length) h = item('bad', t("app.views_setup.steps.update.h.wrong_driver"), t("app.views_setup.steps.update.h.windows_has_put_its_own_wi_fi_driver_2"));
       else if (!st.adapters.length) h = st.usb_busy ? item('wait', t("app.views_setup.steps.update.h.looking_for_adapters"), t("app.views_setup.steps.update.h.this_takes_a_few_seconds"))
-        : item('bad', t("app.views_setup.steps.update.h.no_adapter_found"), `${t("app.views_setup.steps.update.h.plug_one_in_then_press_look_again")}${win ? `${t("app.views_setup.steps.update.h.already_plugged_in_it_probably_has_no_receiver")}${setUp}` : ''}`);
+        : item('bad', t("app.views_setup.steps.update.h.no_adapter_found"), t("app.views_setup.steps.update.h.plug_one_in_then_press_look_again", {look_again: `<b>${t("app.views_setup.steps.html.look_again")}</b>`}) + (win ? ' ' + t("app.views_setup.steps.update.h.already_plugged_in_it_probably_has_no_receiver") + ' ' + setUp : ''));
       const box = $('#su-ads', el), d = $('#su-drv', el), sig = probs.length ? 'on' + driverFiles().join() : '';
       if (box.dataset.h !== h) box.dataset.h = h, box.innerHTML = h;
       $('#su-rescan', el).disabled = st.usb_busy;
@@ -1478,7 +1766,7 @@ views.setup = (el, arg) => {
   }, {
     t: t("app.views_setup.steps.t.first_picture"), h: t("app.views_setup.steps.h.get_your_first_picture"), vid: true,
     ok: () => slot()?.state === 'locked',
-    html: () => `<p class="su-lead">${t("app.views_setup.steps.html.power_up_a_quad_a_few_metres_away")} ${app} ${t("app.views_setup.steps.html.look_for_it")}</p>
+    html: () => `<p class="su-lead">${t("app.views_setup.steps.html.power_up_a_quad_a_few_metres_away", {app})}</p>
       <div class="su-form"><div class="field"><span>${t("app.views_setup.steps.html.video_system")}</span><div class="seg su-seg" id="su-sys"><button data-v="analog">${t("app.views_setup.steps.html.analog")}</button><button data-v="hdzero">HDZero</button></div></div>
         <label class="field"><span>${t("app.views_setup.steps.html.channel")}</span><select class="select" id="su-ch"></select></label></div>
       <div class="su-scan"><button class="btn" id="su-scan">${t("app.views_setup.steps.html.find_my_quad")}</button><span class="hint" id="su-scanmsg"></span></div>
@@ -1490,7 +1778,7 @@ views.setup = (el, arg) => {
         const s = slot(), hdz = sys() === 'hdzero';
         for (const b of $$('#su-sys button', el)) b.classList.toggle('on', b.dataset.v === sys());
         // every band, not only those switched on: someone new does not know theirs is off (choosing one switches it on)
-        sel.innerHTML = t("app.steps.mount.fill.sel_innerhtml.choose") + BANDS.filter(b => !hdz || b.value === 'R').map(b => `<optgroup label="${esc(b.label)}">${S.channels.filter(c => c.band === b.value)
+        sel.innerHTML = `<option value="">${t("app.steps.mount.fill.sel_innerhtml.choose")}</option>` + BANDS.filter(b => !hdz || b.value === 'R').map(b => `<optgroup label="${esc(b.label)}">${S.channels.filter(c => c.band === b.value)
           .map(c => `<option value="${esc(c.name)}" data-mhz="${c.mhz}">${esc(c.name)} · ${c.mhz}</option>`).join('')}</optgroup>`).join('');
         sel.value = s && (s.system || 'analog') === sys() ? s.channel : '';
         if (sel.selectedIndex < 0) sel.value = '';
@@ -1538,17 +1826,17 @@ views.setup = (el, arg) => {
       if (sig !== this.sig && document.activeElement !== $('#su-ch', el)) { this.sig = sig; this.fill(); }
       const can = sc.spare || (SU.made && s?.slot === SU.made), b = $('#su-scan', el);
       b.disabled = sc.running || !can;
-      b.textContent = sc.running ? `${t("app.views_setup.steps.update.b_textcontent.looking")}${sc.steps ? Math.min(99, Math.round(100 * sc.step / sc.steps)) + '%' : ''}` : t("app.views_setup.steps.update.b_textcontent.find_my_quad");
+      b.textContent = sc.running ? t("app.views_setup.steps.update.b_textcontent.looking", {percent: sc.steps ? Math.min(99, Math.round(100 * sc.step / sc.steps)) + '%' : ''}) : t("app.views_setup.steps.update.b_textcontent.find_my_quad");
       $('#su-scanmsg', el).textContent = sc.running ? t("app.views_setup.steps.update.textcontent.checking_every_channel") : !can ? (goodAdapters().length ? t("app.views_setup.steps.update.textcontent.needs_an_adapter_that_nothing_is_using") : t("app.views_setup.steps.update.textcontent.needs_a_working_adapter_step_1")) : t("app.views_setup.steps.update.textcontent.analog_only_takes_a_few_seconds");
-      const f = SU.wantScan && !sc.running ? (sc.found.length ? t("app.views_setup.steps.update.f.found") + sc.found.map(x => `<button class="btn btn-sm${s && s.channel === x.name ? ' btn-primary' : ''}" data-mhz="${x.mhz}" data-ch="${esc(x.name)}">${esc(x.name || x.mhz.toFixed(0))} · ${x.snr.toFixed(0)} dB</button>`).join('')
-        : t("app.views_setup.steps.update.f.no_analog_video_found_is_the_quad_powered")) : '';
+      const f = SU.wantScan && !sc.running ? (sc.found.length ? `<span class="faint">${t("app.views_setup.steps.update.f.found")}</span>` + sc.found.map(x => `<button class="btn btn-sm${s && s.channel === x.name ? ' btn-primary' : ''}" data-mhz="${x.mhz}" data-ch="${esc(x.name)}">${esc(x.name || x.mhz.toFixed(0))} · ${x.snr.toFixed(0)} dB</button>`).join('')
+        : `<span class="faint">${t("app.views_setup.steps.update.f.no_analog_video_found_is_the_quad_powered")}</span>`) : '';
       const fb = $('#su-found', el);
       if (fb.dataset.h !== f) fb.dataset.h = f, fb.innerHTML = f;
-      const tip = !s || sc.running ? '' : s.state === 'locked' ? t("app.views_setup.steps.update.tip.that_works_you_have_a_picture")
-        : s.state === 'no_signal' ? `<b>${t("app.setup.tips.no_picture")}</b> ${t("app.setup.tips.check_channel", {channel: esc(s.channel), mhz: Math.round(s.mhz)})}${s.system === 'hdzero' ? ' ' + t("app.views_setup.steps.update.tip.hdzero_can_take_a_few_seconds_to_appear") : ''}`
-        : s.state === 'opening' ? t("app.views_setup.steps.update.tip.starting_the_adapter_the_first_time_takes_a")
+      const tip = !s || sc.running ? '' : s.state === 'locked' ? t("app.views_setup.steps.update.tip.that_works_you_have_a_picture", {ok: `<b class="ok-t">${t("app.views_setup.steps.update.tip.that_works")}</b>`})
+        : s.state === 'no_signal' || s.state === 'lost' ? `<b>${t("app.setup.tips.no_picture")}</b> ${t("app.setup.tips.check_channel", {channel: esc(s.channel), mhz: Math.round(s.mhz)})}${s.system === 'hdzero' ? ' ' + t("app.views_setup.steps.update.tip.hdzero_can_take_a_few_seconds_to_appear") : ''}`
+        : s.state === 'opening' || s.state === 'starting' ? t("app.views_setup.steps.update.tip.starting_the_adapter_the_first_time_takes_a")
         : s.state === 'no_adapter' ? t("app.views_setup.steps.update.tip.no_working_adapter_is_free_for_this_channel")
-        : s.state === 'error' ? `${t("app.views_setup.steps.update.tip.the_adapter_could_not_start")}${s.error ? t("app.views_setup.steps.update.tip.text_2") + esc(s.error) : ''}${t("app.views_setup.steps.update.tip.unplug_it_plug_it_back_in_then_try")}`
+        : s.state === 'error' ? t(s.error ? "app.views_setup.steps.update.tip.error_detail" : "app.views_setup.steps.update.tip.error", {error: s.error ? esc(localizeError(s.error)) : ''})
         : '';
       const tb = $('#su-tip', el);
       if (tb.dataset.h !== tip) tb.dataset.h = tip, tb.innerHTML = tip;
@@ -1558,12 +1846,13 @@ views.setup = (el, arg) => {
     html: () => {
       // the computer the page runs on is the one decoding only when it is open there
       const slow = ['localhost', '127.0.0.1'].includes(location.hostname) && navigator.hardwareConcurrency <= 4;
-      return `<p class="su-lead">${t("app.views_setup.steps.html.these_are_already_set_to_what_suits_most")}${slot()?.state === 'locked' ? '' : t("app.views_setup.steps.html.once_you_have_one")}${t("app.views_setup.steps.html.text_2")}${suSwitch('diversity', t("app.views_setup.steps.html.diversity"), t("app.views_setup.steps.html.combines_both_of_the_adapter_s_antennas_into"))}
+      return `<p class="su-lead">${t(slot()?.state === 'locked' ? "app.views_setup.steps.html.picture_lead" : "app.views_setup.steps.html.picture_lead_nopic")}</p>
+      ${suSwitch('diversity', t("app.views_setup.steps.html.diversity"), `${t("app.views_setup.steps.html.combines_both_of_the_adapter_s_antennas_into")}<div class="su-ab" id="su-ab"></div>`)}
       ${suSwitch('sharp_osd', t("app.views_setup.steps.html.sharp_osd"), t("app.views_setup.steps.html.crisper_on_screen_text_on_analog_video_switch"))}
-      ${suSwitch('two_core', t("app.views_setup.steps.html.slower_computer"), `${t("app.views_setup.steps.html.shares_the_work_over_more_processor_cores_for")}${slow ? t("app.views_setup.steps.html.suggested_for_this_computer") : t("app.views_setup.steps.html.most_computers_don_t_need_it")}`)}`;
+      ${suSwitch('two_core', t("app.views_setup.steps.html.slower_computer"), `${t("app.views_setup.steps.html.shares_the_work_over_more_processor_cores_for")} ${slow ? `<b class="ok-t">${t("app.views_setup.steps.html.suggested_for_this_computer")}</b>` : t("app.views_setup.steps.html.most_computers_don_t_need_it")}`)}`;
     },
     update() {
-      const s = slot(), h = s && s.system !== 'hdzero' && s.state === 'locked' ? t("app.views_setup.steps.update.h.antenna_b_now") + abInfo(s) : '';
+      const s = slot(), h = s && s.system !== 'hdzero' && s.state === 'locked' ? t("app.views_setup.steps.update.h.antenna_b_now", {info: abInfo(s)}) : '';
       const b = $('#su-ab', el);
       if (b.dataset.h !== h) b.dataset.h = h, b.innerHTML = h;
     },
@@ -1588,12 +1877,15 @@ views.setup = (el, arg) => {
         const s = slot(), n = s?.slot || 1, ts = S.state.trackside;
         const box = (title, h) => `<div class="su-panel"><h3>${title}</h3>${h}</div>`;
         let h = '';
-        if (SU.use.has('watch')) h += box(t("app.steps.mount.show.h.watching"), `${t("app.steps.mount.show.h.the_live_page_shows_every_feed_click_one")}${S.state.lowlat?.supported ? t("app.steps.mount.show.h.low_latency_opens_one_feed_in_its_own") : ''}
-          <li><b>${t("app.steps.mount.show.h.record")}</b> ${t("app.steps.mount.show.h.saves_the_feeds_as_video_files_the_folder")}</li></ul>`);
-        if (SU.use.has('obs')) h += box('OBS', `<p>${t("app.steps.mount.show.h.in_obs_sources")} <b>${t("app.steps.mount.show.h.browser")}</b>${t("app.steps.mount.show.h.paste_this_address_with_width_1280_and_height")}</p>
-          ${suUrl(s?.url || `http://localhost:${S.state.port}/pilot/${n}`)}${t("app.steps.mount.show.h.the_obs_page_has_the_address_of_every")}`);
-        if (SU.use.has('ts')) h += box('FPV Trackside', ts && !ts.supported ? t("app.steps.mount.show.h.not_available_on_this_computer_yet")
-          : suSwitch('ts_on', t("app.steps.mount.show.h.send_the_feeds_to_fpv_trackside"), `${t("app.steps.mount.show.h.then_in_trackside_video_setup_add_rtmp_server")}${feed}${t("app.steps.mount.show.h.keeping_the_port_it_suggests_is_trackside_on")}`));
+        if (SU.use.has('watch')) h += box(t("app.steps.mount.show.h.watching"), `<ul>
+          <li>${t("app.steps.mount.show.h.live_page_item", {live: `<b>${t("shell.nav.live")}</b>`})}</li>
+          <li>${t("app.steps.mount.show.h.watch_channel_item", {watch: `<b>${t("app.steps.mount.show.h.watch_channel")}</b>`})}</li>
+          ${S.state.lowlat?.supported ? `<li>${t("app.steps.mount.show.h.low_latency_item", {low_latency: `<b>${t("app.views_live.el_innerhtml.low_latency")}</b>`})}</li>` : ''}
+          <li>${t("app.steps.mount.show.h.saves_the_feeds_as_video_files_the_folder", {record: `<b>${t("app.steps.mount.show.h.record")}</b>`})}</li></ul>`);
+        if (SU.use.has('obs')) h += box('OBS', `<p>${t("app.steps.mount.show.h.obs_note", {browser: `<b>${t("app.steps.mount.show.h.browser")}</b>`})}</p>
+          ${suUrl(s?.url || `http://localhost:${S.state.port}/pilot/${n}`)}<p>${t("app.steps.mount.show.h.the_obs_page_has_the_address_of_every", {obs: '<b>OBS</b>'})}</p>`);
+        if (SU.use.has('ts')) h += box('FPV Trackside', ts && !ts.supported ? `<p>${t("app.steps.mount.show.h.not_available_on_this_computer_yet")}</p>`
+          : suSwitch('ts_on', t("app.steps.mount.show.h.send_the_feeds_to_fpv_trackside"), t("app.steps.mount.show.h.trackside_note", {steps: `<b>${t("app.steps.mount.show.h.video_setup_add_rtmp_server")}</b>`, feed})));
         $('#su-panels', el).innerHTML = h;
         bind($('#su-panels', el));
       };
@@ -1691,24 +1983,24 @@ function usbCheck(el) {
     report = r.report || '';
     cp.hidden = !report || r.running;
     go.disabled = !!r.running;
-    go.textContent = r.running ? `${t("app.usbcheck.show.go_textcontent.checking")}${Math.ceil(r.left)}${t("app.usbcheck.show.go_textcontent.s")}` : r.ran ? t("app.usbcheck.show.go_textcontent.run_again") : t("app.usbcheck.show.go_textcontent.run_check");
+    go.textContent = r.running ? t("app.usbcheck.checking", {seconds: Math.ceil(r.left)}) : r.ran ? t("app.usbcheck.show.go_textcontent.run_again") : t("app.usbcheck.show.go_textcontent.run_check");
     if (!r.ran) { out.innerHTML = ''; return; }
-    const pc = [r.cpu, r.power && (r.power === 'battery' ? t("app.usbcheck.show.pc.on_battery") : t("app.usbcheck.show.pc.on_mains")),
-      r.plan && `${t("app.usbcheck.show.pc.plan")}${esc(r.plan)}`, r.mode && (r.mode === 'best power efficiency' ? `${t("app.usbcheck.show.pc.mode")}${esc(r.mode)}</b>` : `${t("app.usbcheck.show.pc.mode_2")}${esc(r.mode)}`)]
+    const pc = [r.cpu, r.power && (r.power === 'battery' ? `<b class="warn-t">${t("app.usbcheck.show.pc.on_battery")}</b>` : t("app.usbcheck.show.pc.on_mains")),
+      r.plan && t("app.usbcheck.show.pc.plan", {plan: esc(localizePowerPlan(r.plan))}), r.mode && (r.mode === 'best power efficiency' ? `<b class="warn-t">${t("app.usbcheck.show.pc.mode", {mode: esc(localizePowerMode(r.mode))})}</b>` : t("app.usbcheck.show.pc.mode", {mode: esc(localizePowerMode(r.mode))}))]
       .filter(Boolean).map(s => s === r.cpu ? esc(s) : s).join(' · ');
     const rows = (r.adapters || []).map(a => {
-      const who = esc(a.label || a.name || t("app.usbcheck.show.rows.who.adapter")) + ` <span class="faint">${esc(a.id)} · ${isRx() ? t("app.usbcheck.show.rows.who.feed") : t("app.usbcheck.show.rows.who.pilot")} ${a.slot} · USB ${a.usb3 ? 3 : 2}</span>`;
+      const who = esc(a.label || localizeAdapterName(a.name) || t("app.usbcheck.show.rows.who.adapter")) + ` <span class="faint">${esc(a.id)} · ${isRx() ? t("app.usbcheck.show.rows.who.feed") : t("app.usbcheck.show.rows.who.pilot")} ${a.slot} · USB ${a.usb3 ? 3 : 2}</span>`;
       let res;
-      if (a.gone) res = t("app.usbcheck.show.rows.res.released_during_the_check");
+      if (a.gone) res = `<span class="faint">${t("app.usbcheck.show.rows.res.released_during_the_check")}</span>`;
       else if (a.pct < 0) res = `<span class="faint">${a.gapped ? t("app.usbcheck.show.rows.res.timing_only_gapped_no_sample_count") : t("app.usbcheck.show.rows.res.not_streaming")}</span>`;
       else {
         const good = a.pct >= 99.5 && a.restarts === 0;
-        res = `<b class="${good ? 'ok-t' : 'warn-t'}">${t("app.usbcheck.samples", {pct: a.pct.toFixed(1)})}</b>${t("app.usbcheck.connection_events", {restarts: a.restarts, drops: a.drops, unlocked: a.unwedged})}`;
+        res = `<b class="${good ? 'ok-t' : 'warn-t'}">${t("app.usbcheck.samples", {pct: a.pct.toFixed(1)})}</b> ${t("app.usbcheck.connection_events", {restarts: a.restarts, drops: a.drops, unlocked: a.unwedged})}`;
       }
       const ctl = a.controller ? `<div class="faint">${esc(a.controller)}</div>` : '';
-      const warn = !a.usb3 ? t("app.usbcheck.show.rows.warn.usb_2_link_too_slow_for_video_use") : '';
+      const warn = !a.usb3 ? `<div class="warn-t">${t("app.usbcheck.show.rows.warn.usb_2_link_too_slow_for_video_use")}</div>` : '';
       return `<div>${who}<div>${res}</div>${ctl}${warn}</div>`;
-    }).join('') || t("app.usbcheck.show.rows.no_adapter_was_open_when_the_check_started");
+    }).join('') || `<div class="faint">${t("app.usbcheck.show.rows.no_adapter_was_open_when_the_check_started")}</div>`;
     out.innerHTML = (pc ? `<div class="faint">${pc}</div>` : '') + rows;
   };
   const poll = () => get('/api/usb_check').then(r => {

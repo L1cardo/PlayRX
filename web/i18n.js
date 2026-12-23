@@ -88,8 +88,10 @@ await i18next.init({
 });
 
 document.documentElement.lang = language;
+document.documentElement.style.setProperty('--i18n-timing-note', JSON.stringify(` ${i18next.t('app.settings.timing_only.not_used')}`));
 applyDocumentTranslations();
 
 export const i18n = i18next;
 export const t = (key, options) => i18next.t(key, options);
+export const formatList = items => new Intl.ListFormat(language, {style: 'narrow', type: 'conjunction'}).format(items);
 export {AUTO, STORAGE_KEY};
