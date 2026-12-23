@@ -94,6 +94,7 @@ h3 { font-size: var(--fs-sm); color: var(--text-2); font-weight: 600; letter-spa
 
 /* ---------- app shell ---------- */
 .app { display: grid; grid-template-columns: 208px minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr); height: 100vh; }
+html.i18n-pending .app { visibility: hidden; }
 .topbar {
   grid-column: 1 / -1; display: flex; align-items: center; gap: var(--s4); padding: 0 var(--s4);
   background: var(--bg); border-bottom: 1px solid var(--border);
