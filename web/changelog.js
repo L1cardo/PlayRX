@@ -17,10 +17,29 @@
 // The versions on GitHub, oldest first. The two apps do not always go out together: an entry only one of them has is
 // shown as part of the other's next version.
 export const SHIPPED = {
-  rx: ['0.9.2.44', '0.9.2.55', '0.9.2.62', '0.9.2.80', '0.9.2.108', '0.9.3.01', '0.9.3.03', '0.9.3.43', '0.9.3.44', '0.9.3.45', '0.9.3.46', '0.9.3.47', '0.9.3.64', '0.9.3.65', '0.9.3.66', '0.9.3.74'],
+  rx: ['0.9.2.44', '0.9.2.55', '0.9.2.62', '0.9.2.80', '0.9.2.108', '0.9.3.01', '0.9.3.03', '0.9.3.43', '0.9.3.44', '0.9.3.45', '0.9.3.46', '0.9.3.47', '0.9.3.64', '0.9.3.65', '0.9.3.66', '0.9.3.74', '0.9.3.82'],
 };
 
 export const LOG = [
+  {v: '0.9.3.82', d: '2026-12-23', c: [
+    ['new', 'fpvDROID, a new choice beside Diversity and Fusion on the Live page: analog video by the decoder of the fpvDROID app, with its own way of combining both antennas. In our recordings of a weak signal it held the picture together where Diversity broke up, and it uses much less processor than Fusion. Diversity stays the default. Thanks to [Auburn](https://github.com/Auburn), who wrote it.'],
+    ['new', 'Four switches for it in Settings → Picture: Weak signal recovery (brings shapes back out of the static), Noise filter, Hide static rows and Auto levels. Thanks to [Auburn](https://github.com/Auburn).'],
+    ['better', 'HDZero: far fewer wrong squares while the quad moves past walls and the ground, where reflections keep changing. Thanks to [Auburn](https://github.com/Auburn).'],
+    ['better', 'When the USB port resets under an adapter, the feed carries on after a moment instead of the adapter being opened again, and the USB 3 link is no longer allowed to doze off between bursts of video. Thanks to [Auburn](https://github.com/Auburn).'],
+    ['new', 'TP-Link Archer T5U Plus adapters are recognised. Nobody has tried one with this app yet, so tell us how it goes. Thanks to [Auburn](https://github.com/Auburn).'],
+    ['better', 'Windows: adapters start about five times faster (measured: 2 seconds instead of 10). Thanks to [Uncle-Wade](https://github.com/Uncle-Wade), who found out how.'],
+    ['better', 'A short USB hiccup no longer restarts the feed: the lost moment is skipped and the picture carries on. Thanks to [snokvist](https://github.com/snokvist) (wifi-sdr) and [Uncle-Wade](https://github.com/Uncle-Wade).'],
+    ['better', 'An adapter that drops out, or is unplugged and plugged in again, comes back much sooner. Its feed says Reconnecting meanwhile. Thanks to [Uncle-Wade](https://github.com/Uncle-Wade).'],
+    ['fixed', 'An adapter could be opened in the middle of its switch to USB 3 and then fail to start. Thanks to [Uncle-Wade](https://github.com/Uncle-Wade).'],
+    ['new', 'An adapter that stops hearing anything while it is running is noticed and reset by itself. Thanks to [Uncle-Wade](https://github.com/Uncle-Wade), who met it in flight.'],
+    ['new', 'Signal analyser, a new page in the side menu: it listens on 5 GHz and 2.4 GHz with one of your adapters and shows what else is on the air. It names Wi-Fi (and its channel), Bluetooth or radio control links, microwave ovens and other analog or HDZero transmitters, and spots raised noise.'],
+    ['new', 'The analyser says what to change: which video channels are clear, which Wi-Fi channel to move your router to, and when to move the adapter. Save each spot you try and it shows which was best.'],
+    ['better', 'Set up adapters (and the installer) now lists the adapters it found and asks before it changes a driver. It warns when one looks like the computer\'s own Wi-Fi.'],
+    ['new', 'Adapters & scan has a new Adapter not working? section: find what you see and follow short numbered steps. For a wrong driver, type your driver file into the box and the commands to copy are filled in for you.'],
+    ['new', 'Picture drop-down on the Live page: Auto, 4:3 or 16:9 for every feed. Click a feed to show it alone and it changes only that one.'],
+    ['fixed', 'Picture set to Auto no longer jumps between 4:3 and 16:9 in a weak signal: noise could be taken for the camera saying it is 16:9. A camera that really is 16:9 now stays 16:9 through weak spots.'],
+    ['better', 'Fixing a wrong driver is safer on laptops: a clear check that the built-in Wi-Fi does not use the same driver, the app refuses the receiver\'s own driver file, and steps to get Wi-Fi back.'],
+  ]},
   {v: '0.9.3.74', d: '2026-12-22', c: [
     ['new', 'Fusion: a second way to use an adapter\'s two antennas. Each one is cleaned up before they are added together, which helps with a weak signal and with reflections off walls and the ground. It uses more processor than Diversity. Pick Diversity, Fusion or One antenna on the Live page, or in Settings → Receivers.'],
     ['better', 'Analog: the picture holds still in a weak signal. When noise hides the start of a picture, it is drawn where it was due instead of jumping or going missing. Thanks to [Auburn](https://github.com/Auburn) for writing it (fpvDROID) and [Uncle-Wade](https://github.com/Uncle-Wade) for bringing it to Play RX.'],

@@ -1,6 +1,8 @@
 // AnalogRX app: shell (race bar, navigation) and views. Talks to the engine over the JSON API.
 import {$, $$, esc, get, post, toast, ask, copy, fit, cssVar, every, video, multiSelect, events} from './arx.js';
 import {logFor, cmpVer} from './changelog.js';
+import {view as analyserView} from './analyser.js';
+import {showDriverSteps, simpleSteps, driverFiles, copyText} from './driver.js';
 
 // ---------------------------------------------------------------- shared state
 const S = {state: null, race: null, channels: [], settings: {bands: ['R']}};
@@ -31,8 +33,8 @@ async function pollState() {
 
 const STATE_LABEL = {
   locked: ['Locked', 'pill-good'], no_signal: ['No signal', 'pill-warn'], opening: ['Opening adapter', 'pill-accent'],
-  no_adapter: ['No adapter', 'pill-bad'], error: ['Adapter error', 'pill-bad'], closed: ['Closed', ''],
-  timing: ['Timing only', 'pill-good'], rotorhazard: ['RotorHazard', 'pill-good'],
+  no_adapter: ['No adapter', 'pill-bad'], reconnecting: ['Reconnecting', 'pill-warn'], error: ['Adapter error', 'pill-bad'], closed: ['Closed', ''],
+  analyser: ['Signal analyser', 'pill-accent'], timing: ['Timing only', 'pill-good'], rotorhazard: ['RotorHazard', 'pill-good'],
   usb_live: ['USB video', 'pill-good'], usb_wait: ['USB: no picture', 'pill-warn'], usb_error: ['USB video error', 'pill-bad'],
   net_live: ['Feed node', 'pill-good'], net_wait: ['Feed node: no picture', 'pill-warn'], net_error: ['Feed node not reached', 'pill-bad'],
 };
@@ -79,8 +81,8 @@ function abInfo(p) {
 // Record signal: how long. Analog at 20 MS/s gets more, to catch a picture breaking up; the rest is twice the data
 const recSecs = p => p.system === 'hdzero' || S.settings.msps === 40 ? 1 : 3;
 // How an adapter's two antennas are used (settings antennas): the Live page and Settings → Receivers
-const ANT_OPTIONS = '<option value="diversity">Diversity</option><option value="fusion">Fusion</option><option value="off">One antenna</option>';
-const antToast = () => ({diversity: 'Diversity: both antennas combined', fusion: 'Fusion: both antennas cleaned up and combined', off: 'One antenna: antenna A only'})[S.settings.antennas]
+const ANT_OPTIONS = '<option value="diversity">Diversity</option><option value="fusion">Fusion</option><option value="fpvdroid">fpvDROID</option><option value="off">One antenna</option>';
+const antToast = () => ({diversity: 'Diversity: both antennas combined', fusion: 'Fusion: both antennas cleaned up and combined', fpvdroid: 'fpvDROID: its own decoder, both antennas', off: 'One antenna: antenna A only'})[S.settings.antennas]
   + (S.settings.diversity && !isRx() ? '. Timing uses Best of A/B' : '');
 const usedSlots = () => (S.state ? S.state.slots.filter(s => s.used) : []);
 const raceOf = n => S.race?.pilots[n - 1];
@@ -104,92 +106,18 @@ const chosen = select => ({channel: select.value, mhz: Number(select.selectedOpt
 
 
 // Windows Update can put Realtek's own Wi-Fi driver on a receiver adapter (it outranks WinUSB): the adapter then
-// shows at USB 2, "too slow", and never opens. A banner says so on every page; the steps are on the Adapters page.
-// The steps are README.md's "Adapter stopped working after a Windows update": change both together. inf: this PC's
-// driver file when the app has found it, else the placeholder oemNN.inf.
-const DRV_SEE = "Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceID -match 'VID_0BDA&PID_B812|VID_2357&PID_(0115|012D|0138)' | Format-List DeviceName, DriverProviderName, DriverVersion, InfName";
-const DRV_FIND = "pnputil /enum-drivers | Select-String -Context 1,5 'netrtwlanu'";
-const drvUses = inf => `Get-CimInstance Win32_PnPSignedDriver | Where-Object InfName -eq '${inf}' | Format-List DeviceName, DeviceID`;
-const drvDelete = inf => `pnputil /delete-driver ${inf} /uninstall /force`;
-const driverFiles = () => [...new Set((S.state?.driver_problems || []).map(p => p.inf).filter(f => /^oem\d+\.inf$/i.test(f)))];
+// shows at USB 2, "too slow", and never opens. A banner says so on every page; the steps (driver.js) are on the
+// Adapters page.
 const copyRow = c => `<div class="drv-cmd"><code class="mono">${esc(c)}</code><button class="btn btn-sm" data-copy="${esc(c)}">Copy</button></div>`;
-async function copyClick(e) {
+function copyClick(e) {
   const b = e.target.closest('[data-copy]');
-  if (!b) return;
-  try { await navigator.clipboard.writeText(b.dataset.copy); toast('Copied'); } catch { prompt('Copy this:', b.dataset.copy); }
+  if (b) copyText(b.dataset.copy);
 }
-function driverSteps() {
-  const app = esc(S.state?.product || 'Play League'), found = driverFiles(), infs = found.length ? found : ['oemNN.inf'];
-  const row = (k, good, bad) => `<tr><td>${k}</td><td class="mono">${good}</td><td class="mono">${bad}</td></tr>`;
-  return `
-    <p>Windows Update can quietly install Realtek's own Wi-Fi driver on the adapters, which Windows then prefers over WinUSB.
-      The adapter shows <b>USB 2 · too slow</b> or <b>Wrong driver</b>, gives no picture, and may seem to keep resetting.
-      Your PC's own Wi-Fi uses a different driver and is not affected by these steps.</p>
-    ${found.length ? `<p class="drv-found">On this PC the file to remove is <b class="mono">${found.map(esc).join(', ')}</b>. It is already filled in below.</p>` : ''}
-    <ol class="drv-steps">
-      <li><b>Check which driver each adapter has.</b> Plug the adapters in, open <b>Terminal</b> (right-click the Start button) and run:
-        ${copyRow(DRV_SEE)}
-        <table class="table drv-table"><thead><tr><th></th><th>Good (receiver)</th><th>Bad (Wi-Fi)</th></tr></thead><tbody>
-          ${row('DriverProviderName', 'libwdi', 'anything else, usually Realtek')}
-          ${row('DriverVersion', '6.1.7600.16385', 'any other, for example 1030.52.1216.2025')}
-        </tbody></table>
-        <p><span class="mono">InfName</span> is the driver's file. Every adapter good? Then the driver is not the problem: try another USB 3 port.</p>
-        <p>Without Terminal: in <b>Device Manager</b> a good adapter is under <b>Universal Serial Bus devices</b>, a bad one under
-        <b>Network adapters</b>, as <i>Realtek 8812BU Wireless LAN 802.11ac USB NIC</i> or <i>TP-Link Wireless MU-MIMO USB Adapter</i>.
-        Right-click it → Properties → <b>Driver</b> tab shows its provider and version.</p></li>
-      <li><b>Find the driver file.</b> In the same window:
-        ${copyRow(DRV_FIND)}
-        <pre class="drv-out mono">  <b>Published Name:     oemNN.inf</b>          ← the file to remove
-&gt; Original Name:      netrtwlanu.inf     ← Realtek's Wi-Fi driver
-  Provider Name:      Realtek ...
-  Driver Version:     (date) 1030.x</pre>
-        <p><b>NN is different on every PC</b>, and can change: use the number you see now, never one from someone else's PC, a
-        screenshot or last time. Nothing printed: Windows has no such file to remove, so go straight to step 5.</p>
-        <p class="drv-careful">Never delete a file whose Original Name is <span class="mono">rtl8812bu_winusb.inf</span> or
-        <span class="mono">802.11ac_nic.inf</span> (provider libwdi): those are the receiver drivers.</p></li>
-      <li><b>Make sure only the adapters use it</b> (a few laptops have a USB Realtek Wi-Fi chip inside)${found.length ? '' : ', with your own number in place of NN'}:
-        ${infs.map(f => copyRow(drvUses(f))).join('')}
-        <p>Every <span class="mono">DeviceID</span> listed should contain <span class="mono">VID_0BDA&amp;PID_B812</span> or
-        <span class="mono">VID_2357&amp;PID_</span> and <span class="mono">0115</span>, <span class="mono">012D</span> or <span class="mono">0138</span>. Nothing listed is fine too. Anything else: stop, don't delete it.</p></li>
-      <li><b>Remove it.</b> Open <b>Terminal (Admin)</b> (right-click the Start button), paste this${found.length ? '' : ' with your own number'}, close ${app}, then press Enter:
-        ${infs.map(f => copyRow(drvDelete(f))).join('')}
-        <p>It should say the driver package was deleted. (The app has to be closed from here on: <b>Copy all steps</b> puts them on the
-        clipboard, to keep open in Notepad.)</p></li>
-      <li><b>Put the receiver driver back.</b> With ${app} closed and every adapter plugged in, run
-        <b>${app} - Set up adapters</b> from the Start menu. Then unplug the adapters, plug them back in and start ${app}.</li>
-      <li><b>Check again.</b> Run the command from step 1: every adapter should now say <span class="mono">libwdi</span> and
-        <span class="mono">6.1.7600.16385</span>.</li>
-    </ol>
-    <p><b>Stop it coming back</b> (Windows Pro): run <span class="mono">gpedit.msc</span> → Computer Configuration → Administrative Templates → Windows
-      Components → Windows Update → Manage updates offered from Windows Update → <b>Do not include drivers with Windows Updates</b> → Enabled.
-      This also stops other driver updates through Windows Update; it's your choice. Windows Home has no such setting:
-      repeat the steps if it happens again.</p>`;
+function openDriverHelp() {
+  const d = $('#drv-help');
+  if (d) d.open = true, d.scrollIntoView({block: 'start'});
 }
-// The steps as plain text: the app has to be closed partway through them.
-function driverStepsText() {
-  const d = document.createElement('div');
-  d.innerHTML = driverSteps();
-  for (const b of d.querySelectorAll('button')) b.remove();
-  const line = n => n.textContent.replace(/\s+/g, ' ').trim();
-  const out = [];
-  const walk = (n, no) => {
-    let buf = '';
-    const flush = () => { const t = buf.replace(/\s+/g, ' ').trim(); if (t) out.push(no + t); if (t) no = ''; buf = ''; };
-    for (const c of n.childNodes) {
-      if (c.nodeType !== 1) { buf += c.textContent; continue; }
-      if (c.matches('p')) { flush(); out.push(line(c)); }
-      else if (c.matches('.drv-cmd')) { flush(); out.push('    ' + c.textContent.trim()); }
-      else if (c.matches('pre')) { flush(); out.push(c.textContent.replace(/^/gm, '    ')); }
-      else if (c.matches('table')) { flush(); for (const r of c.querySelectorAll('tbody tr')) out.push(`    ${r.cells[0].textContent}: good = ${r.cells[1].textContent}; bad = ${r.cells[2].textContent}`); }
-      else if (c.matches('ol')) { flush(); [...c.children].forEach((li, i) => { out.push(''); walk(li, `${i + 1}. `); }); out.push(''); }
-      else buf += c.textContent;
-    }
-    flush();
-  };
-  walk(d, '');
-  return out.join('\r\n').trim() + '\r\n';
-}
-$('#drv-warn').addEventListener('click', e => { if (e.target.closest('a')) $('#drv-help')?.scrollIntoView({block: 'start'}); });  // (already on that page)
+document.addEventListener('click', e => { if (e.target.closest('a[href="#/adapters/driver"]')) openDriverHelp(); });  // (already on that page)
 function renderDriverWarn() {
   const box = $('#drv-warn'), probs = S.state?.driver_problems || [];
   const sig = JSON.stringify(probs);
@@ -197,7 +125,7 @@ function renderDriverWarn() {
   box.dataset.sig = sig;
   box.classList.toggle('hidden', !probs.length);
   if (!probs.length) { box.innerHTML = ''; return; }
-  const infs = driverFiles();
+  const infs = driverFiles(S.state);
   const who = probs.map(p => `<b>${esc(p.name || 'RTL8812BU')}</b>${p.port ? ` <span class="faint">(port ${esc(p.port)})</span>` : ''}`).join(', ');
   box.innerHTML = `<div class="drv-row"><div><div class="drv-head">${probs.length > 1 ? `${probs.length} adapters are` : 'An adapter is'} on the Windows Wi-Fi driver, not the receiver driver</div>
     <div>Windows Update has replaced the driver on ${who}, so it shows as USB 2 and can't be used.${infs.length ? ` The file to remove on this PC: <b class="mono">${infs.map(esc).join(', ')}</b>.` : ''}</div></div>
@@ -288,7 +216,7 @@ function route() {
   document.body.classList.toggle('node-mode', nodeMode);
   const name = name0 || (nodeMode ? 'node' : S.state?.edition === 'rx' ? 'live' : 'dash');  // Play League opens on the Dashboard; a feed node on its page
   const rxOff = false;  // the racing views are not in Play RX
-  const nodeOff = nodeMode && !['node', 'live', 'pilots', 'adapters', 'settings', 'log', 'news', 'timing'].includes(name);  // a feed node: no racing pages (Timing: view only)
+  const nodeOff = nodeMode && !['node', 'live', 'pilots', 'adapters', 'analyser', 'settings', 'log', 'news', 'timing'].includes(name);  // a feed node: no racing pages (Timing: view only)
   const view = nodeOff ? 'node' : views[name] && !rxOff ? name : 'live';
   $$('#nav .nav-item').forEach(a => a.classList.toggle('active', a.dataset.view === view));
   if (current?.unmount) current.unmount();
@@ -313,7 +241,8 @@ views.live = (el, arg) => {
       <span class="faint live-hint">Click a feed to show it alone · F11 full screen</span>
       <button class="btn hidden" id="live-rec"><i class="rec-dot"></i><span></span></button>
       <button class="btn hidden" id="live-ll" title="Low latency: the feed you clicked (or the first) in its own window, each line drawn the moment it arrives instead of a whole picture at a time. F11 or double-click in that window for full screen: the lowest latency."><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" style="vertical-align:-3px;margin-right:4px"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg><span>Low latency</span></button>
-      <select class="select" id="live-ant" aria-label="Antennas" title="How each adapter's two antennas make the picture, on every feed.&#10;Diversity: both added together, the stronger one counting for more.&#10;Fusion: each is cleaned up first, for a weak signal or reflections off walls and the ground. Uses more processor.&#10;One antenna: antenna A only.">${ANT_OPTIONS}</select>
+      <select class="select" id="live-ant" aria-label="Antennas" title="How each adapter's two antennas make the picture, on every feed.&#10;Diversity: both added together, the stronger one counting for more.&#10;Fusion: each is cleaned up first, for a weak signal or reflections off walls and the ground. Uses more processor.&#10;fpvDROID: the decoder of the fpvDROID app, with its own way of combining the antennas. Made for weak signals, and uses the least processor.&#10;One antenna: antenna A only.">${ANT_OPTIONS}</select>
+      <select class="select hidden" id="live-shape" aria-label="Picture shape"><optgroup label="Picture shape"><option value="0">Auto</option><option value="1">4:3</option><option value="2">16:9</option></optgroup><option value="" hidden>Mixed</option></select>
       <button class="btn" id="live-hd" title="HD picture on every feed: a steady picture (still parts like OSD text and sky settle down) and less noise near the edge of range. Adds no delay. Highlighted when on. Costs about a fifth of a CPU core per feed. (Sharp OSD is in Settings → Picture.)">HD</button>
       <span class="faint hidden" id="live-llstat" title="In the app: from a line arriving over USB to the moment it is handed to the display (average · worst in the last second). Add the display's own scan-out: about half a refresh (8 ms at 60 Hz, 2 ms at 240 Hz)."></span>
       <label class="row tight hidden" id="live-llsolo" title="While low latency is on, the other feeds stop decoding (their timing and pictures too), so the low latency feed has the PC to itself. They come back when low latency ends."><input type="checkbox" class="switch"><span class="faint">Pause other feeds</span></label>
@@ -356,6 +285,29 @@ views.live = (el, arg) => {
   function antUpdate() {
     antSel.classList.toggle('hidden', !!(S.settings.node_mode || S.settings.timing_only));  // no pictures here
     if (document.activeElement !== antSel && antSel.value !== S.settings.antennas) antSel.value = S.settings.antennas;
+  }
+  // Picture shape (each slot's own setting, also on its card): of the feed shown alone, else of every feed
+  const shapeSel = $('#live-shape', el);
+  const shapeSlots = () => usedSlots().filter(s => !focus || s.slot === focus);
+  shapeSel.onchange = async () => {
+    const v = Number(shapeSel.value), list = shapeSlots();
+    shapeSel.blur();
+    try {
+      for (const s of list) await post(`/api/pilots/${s.slot}`, {shape: v});
+      toast(`${focus && list[0] ? list[0].name || 'Feed ' + focus : 'Every feed'}: picture ${['Auto (16:9 when the camera says so)', '4:3', '16:9'][v]}`);
+    } catch { toast('Could not change the picture shape'); }
+    await pollState().catch(() => {});
+    shapeUpdate();
+  };
+  function shapeUpdate() {
+    const list = shapeSlots();
+    shapeSel.classList.toggle('hidden', !list.length || !!(S.settings.node_mode || S.settings.timing_only));
+    if (!list.length || document.activeElement === shapeSel) return;
+    const v = list.every(s => s.shape === list[0].shape) ? String(list[0].shape) : '';
+    if (shapeSel.value !== v) shapeSel.value = v;
+    const said = new Set(list.map(s => s.wide_signal)), w = said.size === 1 ? [...said][0] : -1;
+    const title = `Picture shape of ${focus ? list[0].name || 'this feed' : list.length > 1 ? 'every feed (click a feed to change only that one)' : 'the feed'}.\nAuto: 16:9 when the camera says so, else 4:3${w < 0 ? '' : ` (it says ${w ? '16:9' : '4:3'} now)`}.\nMany analog 16:9 cameras don't say: if the picture looks squeezed, choose 16:9.`;
+    if (shapeSel.title !== title) shapeSel.title = title;
   }
   // Record: starts and stops the DVR for every feed; while it records, the time recorded so far
   const recBtn = $('#live-rec', el);
@@ -522,6 +474,7 @@ views.live = (el, arg) => {
     llUpdate();
     hdUpdate();
     antUpdate();
+    shapeUpdate();
     $('#live-sub', el).textContent = slots.length ? `${slots.length} ${isRx() ? 'feed' : 'pilot'}${slots.length > 1 ? 's' : ''}` : '';
     const want = new Set(slots.map(s => s.slot));
     for (const [n, t] of tiles) if (!want.has(n)) { t.remove(); tiles.delete(n); }
@@ -564,7 +517,7 @@ views.live = (el, arg) => {
       t.querySelector('.tile-rec').classList.toggle('hidden', !S.state.dvr?.slots.includes(s.slot));
       t.querySelector('.tile-name').textContent = s.name;
       t.querySelector('.tile-ch').textContent = `${s.channel} ${Math.round(s.mhz)}`;
-      const msg = {paused: 'PAUSED · LOW LATENCY', no_signal: 'NO SIGNAL', opening: 'OPENING ADAPTER', no_adapter: 'NO ADAPTER', error: 'ADAPTER ERROR', timing: 'TIMING ONLY', rotorhazard: 'ROTORHAZARD TIMING', usb_wait: 'NO USB PICTURE', usb_error: 'USB VIDEO ERROR'}[s.state] || '';
+      const msg = {analyser: 'PAUSED · SIGNAL ANALYSER', paused: 'PAUSED · LOW LATENCY', no_signal: 'NO SIGNAL', opening: 'OPENING ADAPTER', reconnecting: 'RECONNECTING', no_adapter: 'NO ADAPTER', error: 'ADAPTER ERROR', timing: 'TIMING ONLY', rotorhazard: 'ROTORHAZARD TIMING', usb_wait: 'NO USB PICTURE', usb_error: 'USB VIDEO ERROR'}[s.state] || '';
       // not locked, but pictures still arriving (a weak or breaking-up signal): don't cover them with "NO SIGNAL"
       const pics = performance.now() - Number(t.querySelector('canvas').dataset.at || -1e9) < 1500;
       const weak = s.state === 'no_signal' && pics;
@@ -681,7 +634,7 @@ views.pilots = el => {
             ${fld('Channel', `<select class="select" data-k="mhz">${channelOptions(p.mhz, p.channel, p.system === 'hdzero')}</select>`)}
             ${fld('Video', `<select class="select" data-k="video">${videoOpts(p)}</select>`, 'Video from the adapter, or from a USB video receiver / capture card (set its channel on the receiver itself). With USB video the adapter only times laps (none needed with RotorHazard).')}
             ${fld('Adapter', `<select class="select" data-k="adapter">${adapterOpts(p)}</select>`, 'Which adapter this slot uses. Auto: whichever is free. Name adapters on Adapters &amp; scan.')}
-            ${fld('<span data-k="abhow">Diversity</span>', '<span class="sl-val" data-k="abinfo"></span>', 'Both antennas used together: Diversity or Fusion, chosen on the Live page')}
+            ${fld('<span data-k="abhow">Diversity</span>', '<span class="sl-val" data-k="abinfo"></span>', 'Both antennas used together: Diversity, Fusion or fpvDROID, chosen on the Live page')}
             ${fld('Picture', `<select class="select" data-k="shape"><option value="0" ${p.shape ? '' : 'selected'}>Auto</option><option value="1" ${p.shape === 1 ? 'selected' : ''}>4:3</option><option value="2" ${p.shape === 2 ? 'selected' : ''}>16:9</option></select>`, 'The camera&#39;s picture shape. 16:9: a 16:9 camera squeezes its picture into the 4:3 frame; it is shown 16:9 with black bars above and below, in the same box. Auto: 16:9 when the camera sends the widescreen signal (PAL WSS / NTSC ID-1; HDZero transmitters always say). Many analog FPV cameras don&#39;t: then pick 16:9.')}
             ${rx ? fld('Gain', `<div class="row tight" style="flex-wrap:nowrap"><input class="input num" data-k="gain" type="number" min="0" max="45" step="1" value="${p.gain_db < 0 ? 30 : p.gain_db}" style="width:64px"><span class="faint">dB</span><button class="btn btn-sm btn-ghost" data-act="autogain" title="Set from the strongest signal of the last 20 s">Auto</button></div>`) : ''}
           </div></section>
@@ -701,7 +654,7 @@ views.pilots = el => {
       const gl = p.glitches, gh = statePill(p) + (p.video_error || p.video_format ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px;max-width:260px;white-space:normal">${esc(p.video_error || p.video_format)}</div>` : '') + (p.share_note ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px;max-width:260px;white-space:normal">${esc(p.share_note)}</div>` : '') + (gl && (gl.restarts || gl.rephases || gl.lost) ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px" title="Since the adapter opened. USB restarts: the stream paused and restarted. Re-syncs: the picture jumped and the decoder caught up. Lost: the picture was lost and found again. Each shows as a brief tear or roll.">USB restarts ${gl.restarts} · re-syncs ${gl.rephases}${gl.lost ? ` · lost ${gl.lost}` : ''}</div>` : '');
       const sc = tr.querySelector('[data-k=state]');
       if (sc.innerHTML !== gh) sc.innerHTML = gh;
-      const how = tr.querySelector('[data-k=abhow]'), hw = S.settings.antennas === 'fusion' && p.system !== 'hdzero' ? 'Fusion' : 'Diversity';
+      const how = tr.querySelector('[data-k=abhow]'), hw = p.system === 'hdzero' ? 'Diversity' : ({fusion: 'Fusion', fpvdroid: 'fpvDROID'})[S.settings.antennas] || 'Diversity';
       if (how.textContent !== hw) how.textContent = hw;
       const ai = tr.querySelector('[data-k=abinfo]'), h = abInfo(p);
       if (ai.innerHTML !== h) ai.innerHTML = h;
@@ -798,6 +751,8 @@ views.pilots = el => {
 function setHtml(box, html) { if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; } }
 
 // ---- Adapters & scan
+views.analyser = el => analyserView(el, {S, onState, usedSlots, isRx, adapterName});
+
 views.adapters = (el, sub) => {
   const driverHelp = S.state?.platform === 'windows';
   el.innerHTML = `
@@ -810,20 +765,17 @@ views.adapters = (el, sub) => {
         <div class="card-b flush"><table class="table"><thead><tr><th>Channel</th><th class="r">MHz</th><th>Video</th><th class="r">SNR</th><th></th></tr></thead><tbody id="found"></tbody></table></div></div>
     </div><div class="card"><div class="card-h"><h3>Setting up an adapter</h3></div><div class="card-b hint" style="line-height:1.7">
       <b style="color:var(--text)">RTL8812BU only</b> (e.g. TP-Link Archer T4U v3). Plug it into a <b style="color:var(--text)">USB 3</b> port, at most two per USB controller.<br><br>
-      Each adapter needs the <b style="color:var(--text)">WinUSB</b> driver. Plug the adapters in and run <b style="color:var(--text)">${esc(S.state?.product || 'Play League')} - Set up adapters</b> from the Start menu, then unplug them, plug them back in and Rescan USB. (By hand instead: Zadig → Options → List All Devices, pick the adapter, WinUSB, Replace Driver.)<br><br>
-      ${driverHelp ? `<b style="color:var(--text)">Stopped working after a Windows update?</b> If an adapter shows <b style="color:var(--text)">Wrong driver</b> or <b style="color:var(--text)">USB 2 · too slow</b>, Windows Update may have given it Realtek's Wi-Fi driver. <a href="#/adapters/driver">How to check, and fix it</a><br><br>` : ''}
+      Each adapter needs the <b style="color:var(--text)">WinUSB</b> driver. Plug the adapters in and run <b style="color:var(--text)">${esc(S.state?.product || 'Play League')} - Set up adapters</b> from the Start menu, then unplug them, plug them back in and Rescan USB. It lists what it found and asks before it changes anything.<br><br>
+      ${driverHelp ? `<b style="color:var(--text)">Not working?</b> The steps for each problem are at the bottom of this page.<br><br>` : ''}
       Antenna 1 (path A) feeds the picture; with Diversity on (Settings → Receivers) antenna 2 (path B) joins it.<br><br>
       <b style="color:var(--text)">Names</b> (e.g. "Desk left") make the adapter picker on the Feeds page easy to read. Windows tells adapters apart only by
       the USB port they are plugged into, so a name belongs to the port: keep each adapter in the same port.</div></div></div>
-    ${driverHelp ? `<div class="card" id="drv-help"><div class="card-h"><h3>Adapter stopped working after a Windows update</h3><div class="spacer"></div>
-      <button class="btn btn-sm" id="drv-copy" title="To paste into Notepad: the app has to be closed partway through">Copy all steps</button></div><div class="card-b drv-help" id="drv-body"></div></div>` : ''}`;
-  if (driverHelp) {
-    $('#drv-help', el).addEventListener('click', copyClick);
-    $('#drv-copy', el).onclick = async () => {
-      const t = driverStepsText();
-      try { await navigator.clipboard.writeText(t); toast('Steps copied: paste them into Notepad'); } catch { prompt('Copy this:', t); }
-    };
-  }
+    ${driverHelp ? `<div class="card"><div class="card-h"><h3>Adapter not working?</h3><span class="faint">open what you see, then do the steps in order</span></div>
+      <div class="card-b flush" id="ad-help">
+        <details class="drv-sec"><summary>No adapter is listed</summary><div class="drv-help">${simpleSteps(S).none}</div></details>
+        <details class="drv-sec"><summary>USB 2 · too slow, or a black picture</summary><div class="drv-help">${simpleSteps(S).slow}</div></details>
+        <details class="drv-sec" id="drv-help"><summary>Wrong driver, or it stopped working after a Windows update</summary><div class="drv-help" id="drv-body"></div></details></div></div>` : ''}`;
+  if (driverHelp) $('#ad-help', el).addEventListener('click', copyClick);
   $('#rescan', el).onclick = () => post('/api/adapters/rescan').then(pollState);
   // naming an adapter (a USB port: the name stays with the port, whichever adapter is plugged into it)
   $('#ad', el).addEventListener('change', async e => {
@@ -844,8 +796,7 @@ views.adapters = (el, sub) => {
   });
   function update() {
     const st = S.state;
-    const drv = $('#drv-body', el), drvSig = driverFiles().join();
-    if (drv && drv.dataset.sig !== drvSig) drv.dataset.sig = drvSig, drv.innerHTML = driverSteps();
+    if (driverHelp) showDriverSteps($('#drv-body', el), S);
     const adSig = JSON.stringify(st.adapters) + st.usb_busy;
     if ($('#ad', el).dataset.sig !== adSig && !editing($('#ad', el))) {
     $('#ad', el).dataset.sig = adSig;
@@ -869,7 +820,7 @@ views.adapters = (el, sub) => {
   }
   const off = onState(update);
   if (S.state) update();
-  if (sub === 'driver') $('#drv-help', el)?.scrollIntoView({block: 'start'});
+  if (sub === 'driver') openDriverHelp();
   return {unmount: off};
 };
 
@@ -944,7 +895,7 @@ views.obs = el => {
 };
 
 const SETTINGS_SECTIONS = [
-  ['receivers', 'Receivers', 'Bands, sample rate, Diversity / Fusion, tuning', ''],
+  ['receivers', 'Receivers', 'Bands, sample rate, antennas, tuning', ''],
   ['picture', 'Picture', 'Smooth lines, OSD edges, sparkle repair, comb filter', ''],
   ['obs', 'Video out', 'FPV Trackside, cameras', ''],
   ['dvr', 'Recording', 'The DVR: folder, quality, disk limit', ''],
@@ -971,13 +922,15 @@ views.settings = (el, arg) => {
         <b>40 MS/s</b>: ~35 MHz, more margin for off-frequency VTXs, but needs a USB port that never pauses more than ~0.2 ms;
         on many Windows PCs it drops out about once a second. Applies to every receiver straight away.</div></div>
         <select class="select" data-s="msps"><option value="20">20 MS/s</option><option value="40">40 MS/s</option></select></div>
-      <div class="setting"><div><div class="setting-t">Diversity / Fusion</div>
+      <div class="setting"><div><div class="setting-t">Diversity / Fusion / fpvDROID</div>
         <div class="setting-d">Video from both of each adapter's antennas. <b>Diversity</b>: A and B are added into one cleaner
         picture, so a fade on one antenna is covered by the other. <b>Fusion</b>: each antenna is also cleaned up first, which
         helps a weak signal and one that reflects off walls or the ground; on a strong signal it steps back by itself.
-        <b>One antenna</b>: antenna A only. Fit two video antennas to every adapter for the first two. HDZero combines
-        both antennas in its own way with either. Also on the Live page.
-        CPU per adapter: Diversity about 10% of a core, Fusion up to 20%. Applies to every receiver straight away.</div></div>
+        <b>fpvDROID</b>: analog video by the decoder of the fpvDROID app (by Auburn), with its own way of combining the antennas. Made
+        for weak signals; its switches are under Picture.
+        <b>One antenna</b>: antenna A only. Fit two video antennas to every adapter for all but this one. HDZero combines
+        both antennas in its own way with any of them. Also on the Live page.
+        CPU per adapter: Diversity about 10% of a core, Fusion up to 20%; fpvDROID the least, all in. Applies to every receiver straight away.</div></div>
         <select class="select" data-s="antennas" data-t="str">${ANT_OPTIONS}</select></div>
       <div class="setting"><div><div class="setting-t">Tune beside the channel</div>
         <div class="setting-d">Each adapter tunes about 4 MHz to one side of its pilot's channel. Its chip filters out whatever
@@ -1007,6 +960,21 @@ views.settings = (el, arg) => {
         <button class="btn btn-sm" id="usbcheck-copy" hidden>Copy report</button></div></div>
     </div></div>
     <div class="card" data-sec="picture"><div class="card-h"><h3>Picture</h3><div class="spacer"></div><span class="faint">every receiver, straight away; no added frames of delay</span></div><div class="card-b" style="padding-top:0;padding-bottom:0">
+      <div class="setting"><div><div class="setting-t">Weak signal recovery <span class="pill">fpvDROID</span></div>
+        <div class="setting-d">Brings shapes and lines back out of the static by following the signal from line to line. Works only while the
+        signal is weak. A little fine detail goes with the noise. No delay. These four switches are for analog feeds with
+        <b>fpvDROID</b> chosen (Receivers section, or the Live page), and apply straight away.</div></div>
+        <input type="checkbox" class="switch" data-s="fd_recover"></div>
+      <div class="setting"><div><div class="setting-t">Noise filter <span class="pill">fpvDROID</span></div>
+        <div class="setting-d">Takes colour speckle and grain out of skies and other plain parts of the picture. Edges and OSD text stay sharp, and
+        a clean signal is left alone. Needs the comb filter (below) on.</div></div>
+        <input type="checkbox" class="switch" data-s="fd_noise"></div>
+      <div class="setting"><div><div class="setting-t">Hide static rows <span class="pill">fpvDROID</span></div>
+        <div class="setting-d">A row of the picture wrecked by a burst of interference shows what was there a moment before.</div></div>
+        <input type="checkbox" class="switch" data-s="fd_hold"></div>
+      <div class="setting"><div><div class="setting-t">Auto levels <span class="pill">fpvDROID</span></div>
+        <div class="setting-d">Sets black and white from what the camera sends, for more contrast from a dull camera. Off: the camera's picture as it is.</div></div>
+        <input type="checkbox" class="switch" data-s="fd_levels"></div>
       <div class="setting"><div><div class="setting-t">Sharp OSD</div>
         <div class="setting-d">Crisper OSD text. Where the picture is holding still (the OSD, mostly), the lines between each half-picture's
         lines are the real lines from the other half instead of being filled in, so letters and numbers keep their full height detail;
@@ -1475,7 +1443,7 @@ views.setup = (el, arg) => {
       c.getContext('2d').clearRect(0, 0, c.width, c.height);
       offVideo = n ? video([n], () => $('.su-vid canvas', el)) : null;
     }
-    const m = {no_signal: 'NO SIGNAL', opening: 'OPENING ADAPTER', no_adapter: 'NO ADAPTER', error: 'ADAPTER ERROR', paused: 'PAUSED', timing: 'TIMING ONLY', rotorhazard: 'ROTORHAZARD TIMING', usb_wait: 'NO USB PICTURE', usb_error: 'USB VIDEO ERROR'};
+    const m = {no_signal: 'NO SIGNAL', opening: 'OPENING ADAPTER', reconnecting: 'RECONNECTING', no_adapter: 'NO ADAPTER', error: 'ADAPTER ERROR', paused: 'PAUSED', timing: 'TIMING ONLY', rotorhazard: 'ROTORHAZARD TIMING', usb_wait: 'NO USB PICTURE', usb_error: 'USB VIDEO ERROR'};
     $('.su-msg', el).textContent = S.state?.scan.running ? 'LOOKING FOR QUADS' : !s ? 'NO CHANNEL CHOSEN YET' : m[s.state] || '';
     const u = s ? `<b>${esc(s.channel)} ${Math.round(s.mhz)}</b> ${statePill(s)}${s.state === 'locked' ? `<span class="faint">${s.fps} fps</span>` : ''}` : '';
     const box = $('.su-under', el);
@@ -1507,10 +1475,11 @@ views.setup = (el, arg) => {
       if (!st.adapters.length && probs.length) h = item('bad', 'Wrong driver', 'Windows has put its own Wi-Fi driver on your adapter. The steps below put the receiver driver back.');
       else if (!st.adapters.length) h = st.usb_busy ? item('wait', 'Looking for adapters…', 'This takes a few seconds.')
         : item('bad', 'No adapter found', `Plug one in, then press <b>Look again</b>.${win ? ` Already plugged in? It probably has no receiver driver yet. ${setUp}` : ''}`);
-      const box = $('#su-ads', el), d = $('#su-drv', el), sig = probs.length ? 'on' + driverFiles().join() : '';
+      const box = $('#su-ads', el), d = $('#su-drv', el), on = probs.length > 0 || (!st.adapters.length && !d.classList.contains('hidden'));  // (the steps ask to unplug them)
       if (box.dataset.h !== h) box.dataset.h = h, box.innerHTML = h;
       $('#su-rescan', el).disabled = st.usb_busy;
-      if (d.dataset.sig !== sig) { d.dataset.sig = sig; d.classList.toggle('hidden', !sig); d.innerHTML = sig ? driverSteps() : ''; }
+      d.classList.toggle('hidden', !on);
+      if (on) showDriverSteps(d, S);
     },
   }, {
     t: 'First picture', h: 'Get your first picture', vid: true,
@@ -1583,7 +1552,8 @@ views.setup = (el, arg) => {
       if (fb.dataset.h !== f) fb.dataset.h = f, fb.innerHTML = f;
       const tip = !s || sc.running ? '' : s.state === 'locked' ? '<b class="ok-t">That works.</b> You have a picture.'
         : s.state === 'no_signal' ? `<b>No picture yet?</b> Check the quad is on <b>${esc(s.channel)}</b> (${Math.round(s.mhz)} MHz), is not in pit mode, and that Analog or HDZero matches its video system. ${s.system === 'hdzero' ? 'HDZero can take a few seconds to appear.' : ''}`
-        : s.state === 'opening' ? 'Starting the adapter: the first time takes a few seconds.'
+        : s.state === 'opening' ? 'Starting the adapter: this takes a few seconds.'
+        : s.state === 'reconnecting' ? 'Lost the adapter for a moment. Connecting to it again.'
         : s.state === 'no_adapter' ? 'No working adapter is free for this channel. Go back to step 1.'
         : s.state === 'error' ? `The adapter could not start${s.error ? ': ' + esc(s.error) : ''}. Unplug it, plug it back in, then try step 1 again.`
         : '';
