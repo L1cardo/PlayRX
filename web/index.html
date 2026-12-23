@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Play RX</title>
 <link rel="stylesheet" href="/ui/arx.css">
+<script src="/ui/i18n-boot.js"></script>
 </head>
 <body>
 <div class="app">
@@ -50,6 +51,11 @@
   </div>
 </div>
 <script src="/ui/vendor/i18next.min.js"></script>
+<script>
+if (window.__playrxI18nBoot) window.__playrxI18nBoot.ready.then(function () {
+  window.__playrxI18nBoot.applyDocument();
+});
+</script>
 <script type="module" src="/ui/app.js"></script>
 </body>
 </html>

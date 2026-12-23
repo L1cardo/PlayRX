@@ -2,9 +2,11 @@ const STORAGE_KEY = 'playrx.language';
 const AUTO = 'auto';
 const FALLBACK = 'en';
 const BASE_URL = new URL('./locale/', import.meta.url);
+const boot = globalThis.__playrxI18nBoot;
 
 const i18next = globalThis.i18next;
 if (!i18next) throw new Error('i18next is not loaded');
+if (boot?.ready) await boot.ready;
 
 async function loadJson(path) {
   const response = await fetch(new URL(path, BASE_URL));
@@ -12,12 +14,16 @@ async function loadJson(path) {
   return response.json();
 }
 
-export const supportedLanguages = await loadJson('languages.json');
+export const supportedLanguages = boot?.supportedLanguages?.length
+  ? boot.supportedLanguages
+  : await loadJson('languages.json');
 const codes = supportedLanguages.map(language => language.code);
-const resources = Object.fromEntries(await Promise.all(codes.map(async code => [
-  code,
-  {translation: await loadJson(`${code}.json`)},
-])));
+const resources = boot?.resources && Object.keys(boot.resources).length
+  ? boot.resources
+  : Object.fromEntries(await Promise.all(codes.map(async code => [
+      code,
+      {translation: await loadJson(`${code}.json`)},
+    ])));
 
 function requestLanguages() {
   const list = navigator.languages?.length ? navigator.languages : [navigator.language];
@@ -73,23 +79,28 @@ function applyDocumentTranslations(root = document) {
 }
 
 const saved = getSavedLanguage();
-const language = saved === AUTO ? detectLanguage() : saved;
+const language = boot?.language && codes.includes(boot.language)
+  ? boot.language
+  : saved === AUTO ? detectLanguage() : saved;
 
-await i18next.init({
-  resources,
-  lng: language,
-  fallbackLng: FALLBACK,
-  supportedLngs: codes,
-  load: 'currentOnly',
-  keySeparator: false,
-  nsSeparator: false,
-  returnEmptyString: false,
-  interpolation: {escapeValue: false},
-});
+if (!i18next.isInitialized) {
+  await i18next.init({
+    resources,
+    lng: language,
+    fallbackLng: FALLBACK,
+    supportedLngs: codes,
+    load: 'currentOnly',
+    keySeparator: false,
+    nsSeparator: false,
+    returnEmptyString: false,
+    interpolation: {escapeValue: false},
+  });
+}
 
 document.documentElement.lang = language;
 document.documentElement.style.setProperty('--i18n-timing-note', JSON.stringify(` ${i18next.t('app.settings.timing_only.not_used')}`));
 applyDocumentTranslations();
+document.documentElement.classList.remove('i18n-pending');
 
 export const i18n = i18next;
 export const t = (key, options) => i18next.t(key, options);
