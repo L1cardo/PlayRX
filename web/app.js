@@ -2,6 +2,8 @@
 import {$, $$, esc, get, post, toast, ask, copy, fit, cssVar, every, video, multiSelect, events} from './arx.js';
 import {logFor, cmpVer} from './changelog.js';
 import {t, formatList, getSavedLanguage, setLanguagePreference, supportedLanguages, AUTO} from './i18n.js';
+import {view as analyserView} from './analyser.js';
+import {showDriverSteps, simpleSteps, driverFiles, copyText} from './driver.js';
 
 // ---------------------------------------------------------------- shared state
 const S = {state: null, race: null, channels: [], settings: {bands: ['R']}};
@@ -33,8 +35,9 @@ async function pollState() {
 const STATE_LABEL = {
   locked: [t("app.state_label.locked.locked"), 'pill-good'], no_signal: [t("app.state_label.no_signal.no_signal"), 'pill-warn'], opening: [t("app.state_label.opening.opening_adapter"), 'pill-accent'],
   starting: [t("app.state_label.starting.starting"), 'pill-accent'], lost: [t("app.state_label.lost.lost"), 'pill-warn'],
-  no_adapter: [t("app.state_label.no_adapter.no_adapter"), 'pill-bad'], error: [t("app.state_label.error.adapter_error"), 'pill-bad'], closed: [t("app.state_label.closed.closed"), ''],
+  no_adapter: [t("app.state_label.no_adapter.no_adapter"), 'pill-bad'], reconnecting: [t("app.state_label.reconnecting.reconnecting"), 'pill-warn'], error: [t("app.state_label.error.adapter_error"), 'pill-bad'], closed: [t("app.state_label.closed.closed"), ''],
   paused: [t("app.state_label.paused.paused"), ''],
+  analyser: [t("app.state_label.analyser.signal_analyser"), 'pill-accent'],
   timing: [t("app.state_label.timing.timing_only"), 'pill-good'], rotorhazard: ['RotorHazard', 'pill-good'],
   usb_live: [t("app.state_label.usb_live.usb_video"), 'pill-good'], usb_wait: [t("app.state_label.usb_wait.usb_no_picture"), 'pill-warn'], usb_error: [t("app.state_label.usb_error.usb_video_error"), 'pill-bad'],
   net_live: [t("app.state_label.net_live.feed_node"), 'pill-good'], net_wait: [t("app.state_label.net_wait.feed_node_no_picture"), 'pill-warn'], net_error: [t("app.state_label.net_error.feed_node_not_reached"), 'pill-bad'],
@@ -281,8 +284,8 @@ function abInfo(p) {
 // Record signal: how long. Analog at 20 MS/s gets more, to catch a picture breaking up; the rest is twice the data
 const recSecs = p => p.system === 'hdzero' || S.settings.msps === 40 ? 1 : 3;
 // How an adapter's two antennas are used (settings antennas): the Live page and Settings → Receivers
-const ANT_OPTIONS = `<option value="diversity">${t("app.ant_options.diversity")}</option><option value="fusion">${t("app.ant_options.fusion")}</option><option value="off">${t("app.ant_options.off")}</option>`;
-const antToast = () => ({diversity: t("app.anttoast.diversity.diversity_both_antennas_combined"), fusion: t("app.anttoast.fusion.fusion_both_antennas_cleaned_up_and_combined"), off: t("app.anttoast.off.one_antenna_antenna_a_only")})[S.settings.antennas]
+const ANT_OPTIONS = `<option value="diversity">${t("app.ant_options.diversity")}</option><option value="fusion">${t("app.ant_options.fusion")}</option><option value="fpvdroid">${t("app.ant_options.fpvdroid")}</option><option value="off">${t("app.ant_options.off")}</option>`;
+const antToast = () => ({diversity: t("app.anttoast.diversity.diversity_both_antennas_combined"), fusion: t("app.anttoast.fusion.fusion_both_antennas_cleaned_up_and_combined"), fpvdroid: t("app.anttoast.fpvdroid.fpvdroid_its_own_decoder_both_antennas"), off: t("app.anttoast.off.one_antenna_antenna_a_only")})[S.settings.antennas]
   + (S.settings.diversity && !isRx() ? ' ' + t("app.anttoast.timing_uses_best_of_a_b") : '');
 const usedSlots = () => (S.state ? S.state.slots.filter(s => s.used) : []);
 const raceOf = n => S.race?.pilots[n - 1];
@@ -306,106 +309,18 @@ const chosen = select => ({channel: select.value, mhz: Number(select.selectedOpt
 
 
 // Windows Update can put Realtek's own Wi-Fi driver on a receiver adapter (it outranks WinUSB): the adapter then
-// shows at USB 2, "too slow", and never opens. A banner says so on every page; the steps are on the Adapters page.
-// The steps are README.md's "Adapter stopped working after a Windows update": change both together. inf: this PC's
-// driver file when the app has found it, else the placeholder oemNN.inf.
-const DRV_SEE = "Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceID -match 'VID_0BDA&PID_B812|VID_2357&PID_(0115|012D|0138)' | Format-List DeviceName, DriverProviderName, DriverVersion, InfName";
-const DRV_FIND = "pnputil /enum-drivers | Select-String -Context 1,5 'netrtwlanu'";
-const drvUses = inf => `Get-CimInstance Win32_PnPSignedDriver | Where-Object InfName -eq '${inf}' | Format-List DeviceName, DeviceID`;
-const drvDelete = inf => `pnputil /delete-driver ${inf} /uninstall /force`;
-const driverFiles = () => [...new Set((S.state?.driver_problems || []).map(p => p.inf).filter(f => /^oem\d+\.inf$/i.test(f)))];
+// shows at USB 2, "too slow", and never opens. A banner says so on every page; the steps (driver.js) are on the
+// Adapters page.
 const copyRow = c => `<div class="drv-cmd"><code class="mono">${esc(c)}</code><button class="btn btn-sm" data-copy="${esc(c)}">${t("app.copyrow.copy")}</button></div>`;
-async function copyClick(e) {
+function copyClick(e) {
   const b = e.target.closest('[data-copy]');
-  if (!b) return;
-  try { await navigator.clipboard.writeText(b.dataset.copy); toast(t("app.copyclick.copied")); } catch { prompt(t("app.copyclick.copy_this"), b.dataset.copy); }
+  if (b) copyText(b.dataset.copy);
 }
-function driverSteps() {
-  const app = esc(S.state?.product || 'Play League'), found = driverFiles(), infs = found.length ? found : ['oemNN.inf'];
-  const row = (k, good, bad) => `<tr><td>${k}</td><td class="mono">${good}</td><td class="mono">${bad}</td></tr>`;
-  return `
-    <p>${t("app.driversteps.intro", {
-      usb2: `<b>${t("app.driversteps.usb_2_too_slow")}</b>`,
-      wrong: `<b>${t("app.driversteps.wrong_driver")}</b>`,
-    })}</p>
-    ${found.length ? `<p class="drv-found">${t("app.driversteps.file_to_remove", {files: `<b class="mono">${found.map(esc).join(', ')}</b>`})}</p>` : ''}
-    <ol class="drv-steps">
-      <li><b>${t("app.driversteps.check_which_driver_each_adapter_has")}</b> ${t("app.driversteps.step1_lead", {terminal: `<b>${t("app.driversteps.terminal")}</b>`})}
-        ${copyRow(DRV_SEE)}
-        <table class="table drv-table"><thead><tr><th></th><th>${t("app.driversteps.good_receiver")}</th><th>${t("app.driversteps.bad_wi_fi")}</th></tr></thead><tbody>
-          ${row('DriverProviderName', 'libwdi', t("app.driversteps.anything_else_usually_realtek"))}
-          ${row('DriverVersion', '6.1.7600.16385', t("app.driversteps.any_other_for_example_1030_52_1216_2025"))}
-        </tbody></table>
-        <p>${t("app.driversteps.infname_note", {infname: '<span class="mono">InfName</span>'})}</p>
-        <p>${t("app.driversteps.device_manager_note", {
-          manager: `<b>${t("app.driversteps.device_manager")}</b>`,
-          usb: `<b>${t("app.driversteps.universal_serial_bus_devices")}</b>`,
-          net: `<b>${t("app.driversteps.network_adapters")}</b>`,
-          examples: '<i>Realtek 8812BU Wireless LAN 802.11ac USB NIC</i> / <i>TP-Link Wireless MU-MIMO USB Adapter</i>',
-          driver: `<b>${t("app.driversteps.driver")}</b>`,
-        })}</p></li>
-      <li>${t("app.driversteps.in_the_same_window", {title: `<b>${t("app.driversteps.find_the_driver_file")}</b>`})}
-        ${copyRow(DRV_FIND)}
-        <pre class="drv-out mono">  <b>Published Name:     oemNN.inf</b>          ${t("app.driversteps.the_file_to_remove_original_name_netrtwlanu_inf")}</pre>
-        <p>${t("app.driversteps.nn_note", {lead: `<b>${t("app.driversteps.nn_is_different_on_every_pc")}</b>`})}</p>
-        <p class="drv-careful">${t("app.driversteps.never_delete_note", {
-          name1: '<span class="mono">rtl8812bu_winusb.inf</span>',
-          name2: '<span class="mono">802.11ac_nic.inf</span>',
-        })}</p></li>
-      <li>${t(found.length ? "app.driversteps.step3_lead_found" : "app.driversteps.step3_lead_manual", {title: `<b>${t("app.driversteps.make_sure_only_the_adapters_use_it")}</b>`})}${infs.map(f => copyRow(drvUses(f))).join('')}
-        <p>${t("app.driversteps.deviceid_note", {
-          device_id: '<span class="mono">DeviceID</span>',
-          id1: '<span class="mono">VID_0BDA&amp;PID_B812</span>',
-          id2: '<span class="mono">VID_2357&amp;PID_0115</span>',
-          id3: '<span class="mono">012D</span>',
-          id4: '<span class="mono">0138</span>',
-        })}</p></li>
-      <li><b>${t("app.driversteps.remove_it")}</b> ${t(found.length ? "app.driversteps.step4_lead_found" : "app.driversteps.step4_lead_manual", {
-        terminal: `<b>${t("app.driversteps.terminal_admin")}</b>`,
-        app,
-      })}${infs.map(f => copyRow(drvDelete(f))).join('')}
-        <p>${t("app.driversteps.step4_note", {copy: `<b>${t("app.driversteps.copy_all_steps")}</b>`})}</p></li>
-      <li><b>${t("app.driversteps.put_the_receiver_driver_back")}</b> ${t("app.driversteps.step5_lead", {
-        app,
-        command: `<b>${app} - ${t("app.setup_adapters")}</b>`,
-      })}</li>
-      <li><b>${t("app.driversteps.check_again")}</b> ${t("app.driversteps.step6_note", {
-        provider: '<span class="mono">libwdi</span>',
-        version: '<span class="mono">6.1.7600.16385</span>',
-      })}</li>
-    </ol>
-    <p>${t("app.driversteps.prevent_return_note", {
-      title: `<b>${t("app.driversteps.stop_it_coming_back")}</b>`,
-      gpedit: '<span class="mono">gpedit.msc</span>',
-      path: t("app.driversteps.computer_configuration_path"),
-      setting: `<b>${t("app.driversteps.do_not_include_drivers_with_windows_updates")}</b>`,
-    })}</p>`;
+function openDriverHelp() {
+  const d = $('#drv-help');
+  if (d) d.open = true, d.scrollIntoView({block: 'start'});
 }
-// The steps as plain text: the app has to be closed partway through them.
-function driverStepsText() {
-  const d = document.createElement('div');
-  d.innerHTML = driverSteps();
-  for (const b of d.querySelectorAll('button')) b.remove();
-  const line = n => n.textContent.replace(/\s+/g, ' ').trim();
-  const out = [];
-  const walk = (n, no) => {
-    let buf = '';
-    const flush = () => { const text = buf.replace(/\s+/g, ' ').trim(); if (text) out.push(no + text); if (text) no = ''; buf = ''; };
-    for (const c of n.childNodes) {
-      if (c.nodeType !== 1) { buf += c.textContent; continue; }
-      if (c.matches('p')) { flush(); out.push(line(c)); }
-      else if (c.matches('.drv-cmd')) { flush(); out.push('    ' + c.textContent.trim()); }
-      else if (c.matches('pre')) { flush(); out.push(c.textContent.replace(/^/gm, '    ')); }
-      else if (c.matches('table')) { flush(); for (const r of c.querySelectorAll('tbody tr')) out.push('    ' + t("app.driverstepstext.row", {key: r.cells[0].textContent, good: r.cells[1].textContent, bad: r.cells[2].textContent})); }
-      else if (c.matches('ol')) { flush(); [...c.children].forEach((li, i) => { out.push(''); walk(li, `${i + 1}. `); }); out.push(''); }
-      else buf += c.textContent;
-    }
-    flush();
-  };
-  walk(d, '');
-  return out.join('\r\n').trim() + '\r\n';
-}
-$('#drv-warn').addEventListener('click', e => { if (e.target.closest('a')) $('#drv-help')?.scrollIntoView({block: 'start'}); });  // (already on that page)
+document.addEventListener('click', e => { if (e.target.closest('a[href="#/adapters/driver"]')) openDriverHelp(); });  // (already on that page)
 function renderDriverWarn() {
   const box = $('#drv-warn'), probs = S.state?.driver_problems || [];
   const sig = JSON.stringify(probs);
@@ -413,8 +328,8 @@ function renderDriverWarn() {
   box.dataset.sig = sig;
   box.classList.toggle('hidden', !probs.length);
   if (!probs.length) { box.innerHTML = ''; return; }
-  const infs = driverFiles();
-  const who = probs.map(p => `<b>${esc(p.name || 'RTL8812BU')}</b>${p.port ? ` <span class="faint">${t("app.renderdriverwarn.port", {port: p.port})}</span>` : ''}`).join(', ');
+  const infs = driverFiles(S.state);
+  const who = probs.map(p => `<b>${esc(p.name || 'RTL8812BU')}</b>${p.port ? ` <span class="faint">${t("app.renderdriverwarn.port", {port: esc(p.port)})}</span>` : ''}`).join(', ');
   box.innerHTML = `<div class="drv-row"><div><div class="drv-head">${probs.length > 1 ? t("app.renderdriverwarn.many_adapters", {count: probs.length}) : t("app.renderdriverwarn.one_adapter")}</div>
     <div>${t("app.renderdriverwarn.body", {
       who,
@@ -507,7 +422,7 @@ function route() {
   document.body.classList.toggle('node-mode', nodeMode);
   const name = name0 || (nodeMode ? 'node' : S.state?.edition === 'rx' ? 'live' : 'dash');  // Play League opens on the Dashboard; a feed node on its page
   const rxOff = false;  // the racing views are not in Play RX
-  const nodeOff = nodeMode && !['node', 'live', 'pilots', 'adapters', 'settings', 'log', 'news', 'timing'].includes(name);  // a feed node: no racing pages (Timing: view only)
+  const nodeOff = nodeMode && !['node', 'live', 'pilots', 'adapters', 'analyser', 'settings', 'log', 'news', 'timing'].includes(name);  // a feed node: no racing pages (Timing: view only)
   const view = nodeOff ? 'node' : views[name] && !rxOff ? name : 'live';
   $$('#nav .nav-item').forEach(a => a.classList.toggle('active', a.dataset.view === view));
   if (current?.unmount) current.unmount();
@@ -533,6 +448,7 @@ views.live = (el, arg) => {
       <button class="btn hidden" id="live-rec"><i class="rec-dot"></i><span></span></button>
       <button class="btn hidden" id="live-ll" title="${t("app.views_live.el_innerhtml.low_latency_the_feed_you_clicked_or_the")}"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" style="vertical-align:-3px;margin-right:4px"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg><span>${t("app.views_live.el_innerhtml.low_latency")}</span></button>
       <select class="select" id="live-ant" aria-label="${t("app.views_live.el_innerhtml.antennas")}" title="${t("app.views_live.el_innerhtml.how_each_adapter_s_two_antennas_make_the")}">${ANT_OPTIONS}</select>
+      <select class="select hidden" id="live-shape" aria-label="${t("app.views_live.el_innerhtml.picture_shape")}" title="${t("app.views_live.el_innerhtml.picture_shape")}"><optgroup label="${t("app.views_live.el_innerhtml.picture_shape")}"><option value="0">${t("app.views_live.shape.auto")}</option><option value="1">4:3</option><option value="2">16:9</option></optgroup><option value="" hidden>${t("app.views_live.shape.mixed")}</option></select>
       <button class="btn" id="live-hd" title="${t("app.views_live.el_innerhtml.hd_picture_on_every_feed_a_steady_picture")}">HD</button>
       <span class="faint hidden" id="live-llstat" title="${t("app.views_live.el_innerhtml.in_the_app_from_a_line_arriving_over")}"></span>
       <label class="row tight hidden" id="live-llsolo" title="${t("app.views_live.el_innerhtml.while_low_latency_is_on_the_other_feeds")}"><input type="checkbox" class="switch"><span class="faint">${t("app.views_live.el_innerhtml.pause_other_feeds")}</span></label>
@@ -575,6 +491,36 @@ views.live = (el, arg) => {
   function antUpdate() {
     antSel.classList.toggle('hidden', !!(S.settings.node_mode || S.settings.timing_only));  // no pictures here
     if (document.activeElement !== antSel && antSel.value !== S.settings.antennas) antSel.value = S.settings.antennas;
+  }
+  // Picture shape (each slot's own setting, also on its card): of the feed shown alone, else of every feed
+  const shapeSel = $('#live-shape', el);
+  const shapeSlots = () => usedSlots().filter(s => !focus || s.slot === focus);
+  shapeSel.onchange = async () => {
+    const v = Number(shapeSel.value), list = shapeSlots();
+    shapeSel.blur();
+    try {
+      for (const s of list) await post(`/api/pilots/${s.slot}`, {shape: v});
+      const target = focus && list[0]
+        ? localizeSlotName(list[0].name) || t(isRx() ? "app.adapters.feed_n" : "app.adapters.pilot_n", {n: focus})
+        : t("app.views_live.shape.every_feed");
+      toast(t("app.views_live.shape.toast", {target, picture: [t("app.views_live.shape.auto_detail"), '4:3', '16:9'][v]}));
+    } catch { toast(t("app.views_live.shape.could_not_change")); }
+    await pollState().catch(() => {});
+    shapeUpdate();
+  };
+  function shapeUpdate() {
+    const list = shapeSlots();
+    shapeSel.classList.toggle('hidden', !list.length || !!(S.settings.node_mode || S.settings.timing_only));
+    if (!list.length || document.activeElement === shapeSel) return;
+    const v = list.every(s => s.shape === list[0].shape) ? String(list[0].shape) : '';
+    if (shapeSel.value !== v) shapeSel.value = v;
+    const said = new Set(list.map(s => s.wide_signal)), w = said.size === 1 ? [...said][0] : -1;
+    const target = focus
+      ? localizeSlotName(list[0].name) || t("app.views_live.shape.this_feed")
+      : t(list.length > 1 ? "app.views_live.shape.every_feed_multi" : "app.views_live.shape.the_feed");
+    const now = w < 0 ? '' : ' ' + t("app.views_live.shape.now", {shape: w ? '16:9' : '4:3'});
+    const title = t("app.views_live.shape.title", {target, now});
+    if (shapeSel.title !== title) shapeSel.title = title;
   }
   // Record: starts and stops the DVR for every feed; while it records, the time recorded so far
   const recBtn = $('#live-rec', el);
@@ -749,6 +695,7 @@ views.live = (el, arg) => {
     llUpdate();
     hdUpdate();
     antUpdate();
+    shapeUpdate();
     $('#live-sub', el).textContent = slots.length ? t(isRx() ? "app.views_live.subtitle.feeds" : "app.views_live.subtitle.pilots", {count: slots.length}) : '';
     const want = new Set(slots.map(s => s.slot));
     for (const [n, tile] of tiles) if (!want.has(n)) { tile.remove(); tiles.delete(n); }
@@ -791,7 +738,7 @@ views.live = (el, arg) => {
       tile.querySelector('.tile-rec').classList.toggle('hidden', !S.state.dvr?.slots.includes(s.slot));
       tile.querySelector('.tile-name').textContent = localizeSlotName(s.name);
       tile.querySelector('.tile-ch').textContent = `${s.channel} ${Math.round(s.mhz)}`;
-      const msg = {paused: t("app.views_live.update.msg.paused.paused_low_latency"), no_signal: t("app.views_live.update.msg.no_signal.no_signal"), opening: t("app.views_live.update.msg.opening.opening_adapter"), starting: t("app.views_live.update.msg.starting.starting_adapter"), lost: t("app.views_live.update.msg.lost.signal_lost"), no_adapter: t("app.views_live.update.msg.no_adapter.no_adapter"), error: t("app.views_live.update.msg.error.adapter_error"), timing: t("app.views_live.update.msg.timing.timing_only"), rotorhazard: t("app.views_live.update.msg.rotorhazard.rotorhazard_timing"), usb_wait: t("app.views_live.update.msg.usb_wait.no_usb_picture"), usb_error: t("app.views_live.update.msg.usb_error.usb_video_error")}[s.state] || '';
+      const msg = {analyser: t("app.views_live.update.msg.analyser.paused_signal_analyser"), paused: t("app.views_live.update.msg.paused.paused_low_latency"), no_signal: t("app.views_live.update.msg.no_signal.no_signal"), opening: t("app.views_live.update.msg.opening.opening_adapter"), starting: t("app.views_live.update.msg.starting.starting_adapter"), reconnecting: t("app.views_live.update.msg.reconnecting.reconnecting"), lost: t("app.views_live.update.msg.lost.signal_lost"), no_adapter: t("app.views_live.update.msg.no_adapter.no_adapter"), error: t("app.views_live.update.msg.error.adapter_error"), timing: t("app.views_live.update.msg.timing.timing_only"), rotorhazard: t("app.views_live.update.msg.rotorhazard.rotorhazard_timing"), usb_wait: t("app.views_live.update.msg.usb_wait.no_usb_picture"), usb_error: t("app.views_live.update.msg.usb_error.usb_video_error")}[s.state] || '';
       // not locked, but pictures still arriving (a weak or breaking-up signal): don't cover them with "NO SIGNAL"
       const pics = performance.now() - Number(tile.querySelector('canvas').dataset.at || -1e9) < 1500;
       const weak = s.state === 'no_signal' && pics;
@@ -944,7 +891,7 @@ views.pilots = el => {
       const gh = statePill(p) + (videoNote ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px;max-width:260px;white-space:normal">${esc(videoNote)}</div>` : '') + (p.share_note ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px;max-width:260px;white-space:normal">${esc(localizeShareNote(p.share_note, noun))}</div>` : '') + (gl && (gl.restarts || gl.rephases || gl.lost) ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px" title="${t("app.views_pilots.update.gh.since_the_adapter_opened_usb_restarts_the_stream")}">${t(gl.lost ? "app.views_pilots.update.gh.counts_lost" : "app.views_pilots.update.gh.counts", {restarts: gl.restarts, rephases: gl.rephases, lost: gl.lost})}</div>` : '');
       const sc = tr.querySelector('[data-k=state]');
       if (sc.innerHTML !== gh) sc.innerHTML = gh;
-      const how = tr.querySelector('[data-k=abhow]'), hw = S.settings.antennas === 'fusion' && p.system !== 'hdzero' ? t("app.views_pilots.update.hw.fusion") : t("app.views_pilots.update.hw.diversity");
+      const how = tr.querySelector('[data-k=abhow]'), hw = p.system === 'hdzero' ? t("app.views_pilots.update.hw.diversity") : ({fusion: t("app.views_pilots.update.hw.fusion"), fpvdroid: 'fpvDROID'})[S.settings.antennas] || t("app.views_pilots.update.hw.diversity");
       if (how.textContent !== hw) how.textContent = hw;
       const ai = tr.querySelector('[data-k=abinfo]'), h = abInfo(p);
       if (ai.innerHTML !== h) ai.innerHTML = h;
@@ -1041,6 +988,8 @@ views.pilots = el => {
 function setHtml(box, html) { if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; } }
 
 // ---- Adapters & scan
+views.analyser = el => analyserView(el, {S, onState, usedSlots, isRx, adapterName});
+
 views.adapters = (el, sub) => {
   const driverHelp = S.state?.platform === 'windows';
   el.innerHTML = `
@@ -1060,23 +1009,17 @@ views.adapters = (el, sub) => {
         winusb: '<b style="color:var(--text)">WinUSB</b>',
         command: `<b style="color:var(--text)">${esc(S.state?.product || 'Play League')} - ${t("app.setup_adapters")}</b>`,
       })}<br><br>
-      ${driverHelp ? t("app.views_adapters.el_innerhtml.windows_update_note", {
-        heading: `<b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.stopped_working_after_a_windows_update")}</b>`,
-        wrong: `<b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.wrong_driver")}</b>`,
-        usb2: `<b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.usb_2_too_slow")}</b>`,
-        link: `<a href="#/adapters/driver">${t("app.views_adapters.el_innerhtml.how_to_check_and_fix_it")}</a>`,
+      ${driverHelp ? t("app.views_adapters.el_innerhtml.not_working_note", {
+        heading: `<b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.not_working")}</b>`,
       }) + '<br><br>' : ''}
       ${t("app.views_adapters.el_innerhtml.antenna_1_path_a_feeds_the_picture_with")}<br><br>
       ${t("app.views_adapters.el_innerhtml.e_g_desk_left_make_the_adapter_picker", {names: `<b style="color:var(--text)">${t("app.views_adapters.el_innerhtml.names")}</b>`})}</div></div></div>
-    ${driverHelp ? `<div class="card" id="drv-help"><div class="card-h"><h3>${t("app.views_adapters.el_innerhtml.adapter_stopped_working_after_a_windows_update")}</h3><div class="spacer"></div>
-      <button class="btn btn-sm" id="drv-copy" title="${t("app.views_adapters.el_innerhtml.to_paste_into_notepad_the_app_has_to")}">${t("app.views_adapters.el_innerhtml.copy_all_steps")}</button></div><div class="card-b drv-help" id="drv-body"></div></div>` : ''}`;
-  if (driverHelp) {
-    $('#drv-help', el).addEventListener('click', copyClick);
-    $('#drv-copy', el).onclick = async () => {
-      const steps = driverStepsText();
-      try { await navigator.clipboard.writeText(steps); toast(t("app.views_adapters.onclick.steps_copied_paste_them_into_notepad")); } catch { prompt(t("app.views_adapters.onclick.copy_this"), steps); }
-    };
-  }
+    ${driverHelp ? `<div class="card"><div class="card-h"><h3>${t("app.views_adapters.el_innerhtml.adapter_not_working")}</h3><span class="faint">${t("app.views_adapters.el_innerhtml.adapter_not_working_hint")}</span></div>
+      <div class="card-b flush" id="ad-help">
+        <details class="drv-sec"><summary>${t("app.views_adapters.el_innerhtml.no_adapter_listed")}</summary><div class="drv-help">${simpleSteps(S).none}</div></details>
+        <details class="drv-sec"><summary>${t("app.views_adapters.el_innerhtml.usb2_black_picture")}</summary><div class="drv-help">${simpleSteps(S).slow}</div></details>
+        <details class="drv-sec" id="drv-help"><summary>${t("app.views_adapters.el_innerhtml.wrong_driver_windows_update")}</summary><div class="drv-help" id="drv-body"></div></details></div></div>` : ''}`;
+  if (driverHelp) $('#ad-help', el).addEventListener('click', copyClick);
   $('#rescan', el).onclick = () => post('/api/adapters/rescan').then(pollState);
   // naming an adapter (a USB port: the name stays with the port, whichever adapter is plugged into it)
   $('#ad', el).addEventListener('change', async e => {
@@ -1097,8 +1040,7 @@ views.adapters = (el, sub) => {
   });
   function update() {
     const st = S.state;
-    const drv = $('#drv-body', el), drvSig = driverFiles().join();
-    if (drv && drv.dataset.sig !== drvSig) drv.dataset.sig = drvSig, drv.innerHTML = driverSteps();
+    if (driverHelp) showDriverSteps($('#drv-body', el), S);
     const adSig = JSON.stringify(st.adapters) + st.usb_busy;
     if ($('#ad', el).dataset.sig !== adSig && !editing($('#ad', el))) {
     $('#ad', el).dataset.sig = adSig;
@@ -1122,7 +1064,7 @@ views.adapters = (el, sub) => {
   }
   const off = onState(update);
   if (S.state) update();
-  if (sub === 'driver') $('#drv-help', el)?.scrollIntoView({block: 'start'});
+  if (sub === 'driver') openDriverHelp();
   return {unmount: off};
 };
 
@@ -1228,6 +1170,7 @@ views.settings = (el, arg) => {
         <div class="setting-d">${t("app.views_settings.el_innerhtml.antennas_note", {
           diversity: `<b>${t("app.views_settings.el_innerhtml.diversity")}</b>`,
           fusion: `<b>${t("app.views_settings.el_innerhtml.fusion")}</b>`,
+          fpvdroid: `<b>${t("app.views_settings.el_innerhtml.fpvdroid")}</b>`,
           one: `<b>${t("app.views_settings.el_innerhtml.one_antenna")}</b>`,
         })}</div></div>
         <select class="select" data-s="antennas" data-t="str">${ANT_OPTIONS}</select></div>
@@ -1247,6 +1190,18 @@ views.settings = (el, arg) => {
         <button class="btn btn-sm" id="usbcheck-copy" hidden>${t("app.views_settings.el_innerhtml.copy_report")}</button></div></div>
     </div></div>
     <div class="card" data-sec="picture"><div class="card-h"><h3>${t("app.views_settings.el_innerhtml.picture")}</h3><div class="spacer"></div><span class="faint">${t("app.views_settings.el_innerhtml.every_receiver_straight_away_no_added_frames_of")}</span></div><div class="card-b" style="padding-top:0;padding-bottom:0">
+      <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.fd_recover")} <span class="pill">fpvDROID</span></div>
+        <div class="setting-d">${t("app.views_settings.el_innerhtml.fd_recover_note", {fpvdroid: `<b>${t("app.views_settings.el_innerhtml.fpvdroid")}</b>`})}</div></div>
+        <input type="checkbox" class="switch" data-s="fd_recover"></div>
+      <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.fd_noise")} <span class="pill">fpvDROID</span></div>
+        <div class="setting-d">${t("app.views_settings.el_innerhtml.fd_noise_note")}</div></div>
+        <input type="checkbox" class="switch" data-s="fd_noise"></div>
+      <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.fd_hold")} <span class="pill">fpvDROID</span></div>
+        <div class="setting-d">${t("app.views_settings.el_innerhtml.fd_hold_note")}</div></div>
+        <input type="checkbox" class="switch" data-s="fd_hold"></div>
+      <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.fd_levels")} <span class="pill">fpvDROID</span></div>
+        <div class="setting-d">${t("app.views_settings.el_innerhtml.fd_levels_note")}</div></div>
+        <input type="checkbox" class="switch" data-s="fd_levels"></div>
       <div class="setting"><div><div class="setting-t">${t("app.views_settings.el_innerhtml.sharp_osd")}</div>
         <div class="setting-d">${t("app.views_settings.el_innerhtml.crisper_osd_text_where_the_picture_is_holding")}</div></div>
         <input type="checkbox" class="switch" data-s="sharp_osd"></div>
@@ -1722,7 +1677,7 @@ views.setup = (el, arg) => {
       c.getContext('2d').clearRect(0, 0, c.width, c.height);
       offVideo = n ? video([n], () => $('.su-vid canvas', el)) : null;
     }
-    const m = {no_signal: t("app.views_setup.vidshow.m.no_signal.no_signal"), lost: t("app.views_setup.vidshow.m.lost.signal_lost"), opening: t("app.views_setup.vidshow.m.opening.opening_adapter"), starting: t("app.views_setup.vidshow.m.starting.starting_adapter"), no_adapter: t("app.views_setup.vidshow.m.no_adapter.no_adapter"), error: t("app.views_setup.vidshow.m.error.adapter_error"), paused: t("app.views_setup.vidshow.m.paused.paused"), timing: t("app.views_setup.vidshow.m.timing.timing_only"), rotorhazard: t("app.views_setup.vidshow.m.rotorhazard.rotorhazard_timing"), usb_wait: t("app.views_setup.vidshow.m.usb_wait.no_usb_picture"), usb_error: t("app.views_setup.vidshow.m.usb_error.usb_video_error")};
+    const m = {no_signal: t("app.views_setup.vidshow.m.no_signal.no_signal"), lost: t("app.views_setup.vidshow.m.lost.signal_lost"), opening: t("app.views_setup.vidshow.m.opening.opening_adapter"), starting: t("app.views_setup.vidshow.m.starting.starting_adapter"), reconnecting: t("app.views_setup.vidshow.m.reconnecting.reconnecting"), no_adapter: t("app.views_setup.vidshow.m.no_adapter.no_adapter"), error: t("app.views_setup.vidshow.m.error.adapter_error"), paused: t("app.views_setup.vidshow.m.paused.paused"), timing: t("app.views_setup.vidshow.m.timing.timing_only"), rotorhazard: t("app.views_setup.vidshow.m.rotorhazard.rotorhazard_timing"), usb_wait: t("app.views_setup.vidshow.m.usb_wait.no_usb_picture"), usb_error: t("app.views_setup.vidshow.m.usb_error.usb_video_error")};
     $('.su-msg', el).textContent = S.state?.scan.running ? t("app.views_setup.vidshow.textcontent.looking_for_quads") : !s ? t("app.views_setup.vidshow.textcontent.no_channel_chosen_yet") : m[s.state] || '';
     const u = s ? `<b>${esc(s.channel)} ${Math.round(s.mhz)}</b> ${statePill(s)}${s.state === 'locked' ? `<span class="faint">${s.fps} fps</span>` : ''}` : '';
     const box = $('.su-under', el);
@@ -1758,10 +1713,11 @@ views.setup = (el, arg) => {
       if (!st.adapters.length && probs.length) h = item('bad', t("app.views_setup.steps.update.h.wrong_driver"), t("app.views_setup.steps.update.h.windows_has_put_its_own_wi_fi_driver_2"));
       else if (!st.adapters.length) h = st.usb_busy ? item('wait', t("app.views_setup.steps.update.h.looking_for_adapters"), t("app.views_setup.steps.update.h.this_takes_a_few_seconds"))
         : item('bad', t("app.views_setup.steps.update.h.no_adapter_found"), t("app.views_setup.steps.update.h.plug_one_in_then_press_look_again", {look_again: `<b>${t("app.views_setup.steps.html.look_again")}</b>`}) + (win ? ' ' + t("app.views_setup.steps.update.h.already_plugged_in_it_probably_has_no_receiver") + ' ' + setUp : ''));
-      const box = $('#su-ads', el), d = $('#su-drv', el), sig = probs.length ? 'on' + driverFiles().join() : '';
+      const box = $('#su-ads', el), d = $('#su-drv', el), on = probs.length > 0 || (!st.adapters.length && !d.classList.contains('hidden'));  // (the steps ask to unplug them)
       if (box.dataset.h !== h) box.dataset.h = h, box.innerHTML = h;
       $('#su-rescan', el).disabled = st.usb_busy;
-      if (d.dataset.sig !== sig) { d.dataset.sig = sig; d.classList.toggle('hidden', !sig); d.innerHTML = sig ? driverSteps() : ''; }
+      d.classList.toggle('hidden', !on);
+      if (on) showDriverSteps(d, S);
     },
   }, {
     t: t("app.views_setup.steps.t.first_picture"), h: t("app.views_setup.steps.h.get_your_first_picture"), vid: true,
@@ -1835,6 +1791,7 @@ views.setup = (el, arg) => {
       const tip = !s || sc.running ? '' : s.state === 'locked' ? t("app.views_setup.steps.update.tip.that_works_you_have_a_picture", {ok: `<b class="ok-t">${t("app.views_setup.steps.update.tip.that_works")}</b>`})
         : s.state === 'no_signal' || s.state === 'lost' ? `<b>${t("app.setup.tips.no_picture")}</b> ${t("app.setup.tips.check_channel", {channel: esc(s.channel), mhz: Math.round(s.mhz)})}${s.system === 'hdzero' ? ' ' + t("app.views_setup.steps.update.tip.hdzero_can_take_a_few_seconds_to_appear") : ''}`
         : s.state === 'opening' || s.state === 'starting' ? t("app.views_setup.steps.update.tip.starting_the_adapter_the_first_time_takes_a")
+        : s.state === 'reconnecting' ? t("app.views_setup.steps.update.tip.reconnecting")
         : s.state === 'no_adapter' ? t("app.views_setup.steps.update.tip.no_working_adapter_is_free_for_this_channel")
         : s.state === 'error' ? t(s.error ? "app.views_setup.steps.update.tip.error_detail" : "app.views_setup.steps.update.tip.error", {error: s.error ? esc(localizeError(s.error)) : ''})
         : '';

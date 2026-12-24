@@ -18,10 +18,29 @@ import {t} from './i18n.js';
 // The versions on GitHub, oldest first. The two apps do not always go out together: an entry only one of them has is
 // shown as part of the other's next version.
 export const SHIPPED = {
-  rx: ['0.9.2.44', '0.9.2.55', '0.9.2.62', '0.9.2.80', '0.9.2.108', '0.9.3.01', '0.9.3.03', '0.9.3.43', '0.9.3.44', '0.9.3.45', '0.9.3.46', '0.9.3.47', '0.9.3.64', '0.9.3.65', '0.9.3.66', '0.9.3.74'],
+  rx: ['0.9.2.44', '0.9.2.55', '0.9.2.62', '0.9.2.80', '0.9.2.108', '0.9.3.01', '0.9.3.03', '0.9.3.43', '0.9.3.44', '0.9.3.45', '0.9.3.46', '0.9.3.47', '0.9.3.64', '0.9.3.65', '0.9.3.66', '0.9.3.74', '0.9.3.82'],
 };
 
 export const LOG = [
+  {v: '0.9.3.82', d: '2026-12-23', c: [
+    ['new', t("changelog.log.c.fpvdroid_a_new_choice_beside_diversity_and_fusion")],
+    ['new', t("changelog.log.c.four_switches_for_it_in_settings_picture_weak")],
+    ['better', t("changelog.log.c.hdzero_far_fewer_wrong_squares_while_the_quad")],
+    ['better', t("changelog.log.c.when_the_usb_port_resets_under_an_adapter")],
+    ['new', t("changelog.log.c.tp_link_archer_t5u_plus_adapters_are_recognised")],
+    ['better', t("changelog.log.c.windows_adapters_start_about_five_times_faster")],
+    ['better', t("changelog.log.c.a_short_usb_hiccup_no_longer_restarts_the_feed")],
+    ['better', t("changelog.log.c.an_adapter_that_drops_out_or_is_unplugged")],
+    ['fixed', t("changelog.log.c.an_adapter_could_be_opened_in_the_middle_of")],
+    ['new', t("changelog.log.c.an_adapter_that_stops_hearing_anything_while")],
+    ['new', t("changelog.log.c.signal_analyser_a_new_page_in_the_side_menu")],
+    ['new', t("changelog.log.c.the_analyser_says_what_to_change_which_video")],
+    ['better', t("changelog.log.c.set_up_adapters_and_the_installer_now_lists")],
+    ['new', t("changelog.log.c.adapters_scan_has_a_new_adapter_not_working")],
+    ['new', t("changelog.log.c.picture_drop_down_on_the_live_page_auto_4_3")],
+    ['fixed', t("changelog.log.c.picture_set_to_auto_no_longer_jumps_between")],
+    ['better', t("changelog.log.c.fixing_a_wrong_driver_is_safer_on_laptops")],
+  ]},
   {v: '0.9.3.74', d: '2026-12-22', c: [
     ['new', t("changelog.log.c.fusion_a_second_way_to_use_an_adapter")],
     ['better', t("changelog.log.c.analog_the_picture_holds_still_in_a_weak")],
