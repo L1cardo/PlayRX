@@ -25,5 +25,5 @@ git -c core.autocrlf=false -C "$WIFI_SDR" submodule update --init --depth 1 exte
 
 apply_patches "$KEPYUR" "$ROOT"/patches/kepyur-00*.patch
 apply_patches "$WIFI_SDR" "$ROOT"/patches/wifi-sdr-000*.patch
-apply_patches "$WIFI_SDR/external/devourer" "$ROOT"/patches/devourer-0001-windows-usb.patch
+apply_patches "$WIFI_SDR/external/devourer" "$ROOT"/patches/devourer-000*.patch
 apply_patches "$KEPYUR/third_party/libusb" "$ROOT"/patches/libusb-0001-winusb-raw-io.patch
